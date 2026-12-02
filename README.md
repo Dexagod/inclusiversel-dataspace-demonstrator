@@ -28,6 +28,7 @@ The `Makefile` in this folder wraps the everyday commands; `make help` lists the
 | --- | --- |
 | `make start-public`, `make start-full` | build and start everything, then load the public or the full content set ([which is which](sources/README.md#public-and-full-content)) |
 | `make public`, `make full` | switch a running data space to the other set |
+| `make mobility-off`, `make mobility-on` | remove the datasets of the `belgium-mobility` and `france-mobility` sub-catalogs (transport, parking) from the catalog, or register them again |
 | `make restart` / `make stop` | restart or stop every container; registrations, documents and caches stay on their volumes |
 | `make update` | `git pull`, rebuild what changed, load the content set again |
 | `make reset-knowledge`, `make reset-catalog`, `make reset` | empty the vocabulary hub, the catalog or both, and load the content set again |
@@ -35,7 +36,7 @@ The `Makefile` in this folder wraps the everyday commands; `make help` lists the
 | `make calls` | the connector's tool calls, when `CALL_LOG=1` ([Logging tool calls](dataspace/README.md#logging-tool-calls)) |
 | `make test` | offline tests of every component |
 
-The last set chosen (`public` or `full`) is remembered in `.content-mode`, so `restart`, `update` and the resets keep it; `MODE=full` overrides it once.
+The last set chosen (`public` or `full`) is remembered in `.content-mode`, so `restart`, `update` and the resets keep it; `MODE=full` overrides it once. The mobility switch is remembered the same way, in `.mobility`.
 
 The first start of the Belgian transport proxy downloads about 300 MB of timetable data; its calls return 503 until that is done (a minute or two).
 

@@ -3,9 +3,11 @@
 # local use and closed demos). The last one chosen is remembered in .content-mode; MODE=public|full overrides it.
 
 MODE ?= $(shell cat .content-mode 2>/dev/null || echo public)
-SEED := cd sources && uv run --python 3.12 --with httpx --with pyyaml python seed.py
+# Mobility sub-catalogs (transport, parking) on or off; remembered in .mobility, MOBILITY=on|off overrides it.
+MOBILITY ?= $(shell cat .mobility 2>/dev/null || echo on)
+SEED := cd sources && MOBILITY=$(MOBILITY) uv run --python 3.12 --with httpx --with pyyaml python seed.py
 
-.PHONY: help start start-public start-full public full restart stop update reset-knowledge reset-catalog reset \
+.PHONY: help start start-public start-full public full mobility-on mobility-off restart stop update reset-knowledge reset-catalog reset \
         status calls logs test
 
 help:            ## list the commands
@@ -32,6 +34,14 @@ public:          ## switch the running data space to the public set (removes pri
 full:            ## switch the running data space to the full set
 	@echo full > .content-mode
 	$(SEED) full
+
+mobility-on:     ## register the datasets of the mobility sub-catalogs again
+	@echo on > .mobility
+	$(MAKE) $(MODE) MOBILITY=on
+
+mobility-off:    ## remove the datasets of the mobility sub-catalogs from the catalog
+	@echo off > .mobility
+	$(MAKE) $(MODE) MOBILITY=off
 
 restart:         ## restart every container; registrations, documents and caches stay
 	cd dataspace && docker compose restart
@@ -63,7 +73,7 @@ reset:           ## both resets
 	$(MAKE) $(MODE)
 
 status:          ## what is running and what it holds
-	@$(SEED) status; echo "content set:    $(MODE) (last chosen)"
+	@$(SEED) status; echo "content set:    $(MODE) (last chosen), mobility $(MOBILITY)"
 
 calls:           ## the connector's logged tool calls (needs CALL_LOG=1 in dataspace/.env); SINCE=30m limits them
 	$(MAKE) -C dataspace calls SINCE=$(SINCE)

@@ -12,6 +12,7 @@
   python seed.py status            what the catalog, hub, connector and viewer hold and whether they answer
 
 Running public after full (or the other way round) switches a running data space between the two.
+MOBILITY=off leaves out, and removes if present, the datasets of the *-mobility sub-catalogs (transport, parking).
 """
 
 import os
@@ -25,6 +26,7 @@ HERE = Path(__file__).parent
 CATALOG = os.environ.get("CATALOG_URL", "http://localhost:8001").rstrip("/")
 VOCHUB = os.environ.get("VOCHUB_URL", "http://localhost:8002").rstrip("/")
 RESTRICTED = "licence-restricted"
+MOBILITY = os.environ.get("MOBILITY", "on").lower() not in {"off", "0", "false", "no"}
 
 
 def register(public: bool = False) -> int:
@@ -32,9 +34,11 @@ def register(public: bool = False) -> int:
     for f in sorted(HERE.glob("**/registration.json")):
         reg = yaml.safe_load(f.read_text(encoding="utf-8"))
         private = reg.pop("visibility", "public") == "private"  # a seed setting, not catalog metadata
-        if public and private:
+        why = "private" if public and private else \
+            "mobility off" if not MOBILITY and reg.get("catalog", "").endswith("-mobility") else None
+        if why:
             r = httpx.delete(f"{CATALOG}/datasets/{reg['id']}", timeout=30)
-            print(f"- {r.status_code} {reg['id']} (private: removed)" if r.status_code != 404 else f"- {reg['id']} (private: not registered)")
+            print(f"- {r.status_code} {reg['id']} ({why}: removed)" if r.status_code != 404 else f"- {reg['id']} ({why}: not registered)")
             failed += r.status_code not in (204, 404)
             continue
         r = httpx.put(f"{CATALOG}/datasets/{reg['id']}", json=reg, timeout=30)
