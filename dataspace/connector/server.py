@@ -17,6 +17,7 @@ from starlette.responses import JSONResponse
 
 from evidence import records
 from request_identity import capture_requester, http_identity, requester
+import skill
 from openapi_calls import (CallError, build_request, compact, condense, load_credentials, parse_url_map, reachable,
                            shrink)
 
@@ -32,9 +33,17 @@ HIT_DESCRIPTION = 300  # characters of a dataset's description in catalog_search
 # One JSON line per tool call on stdout. Off by default: the arguments hold the users' questions.
 CALL_LOG = os.environ.get("CALL_LOG", "").lower() in {"1", "true", "yes"}
 
+
+async def _skill_md() -> str:
+    return skill.skill_md((await _get_json(f"{VOCHUB}/context"))["text"])
+
+
 mcp = MCPServer("accessibility-dataspace", version="0.1.0", middleware=[capture_requester],
+                extensions=[skill.Skills(lambda: _skill_md())],
                 instructions="Read-only access to an accessibility data space. Workflow: vochub_search, "
-                             "catalog_search, get_openapi, call_source_operation. If no source in the data "
+                             "catalog_search, get_openapi, call_source_operation. The rules for answering are the skill "
+                             f"{skill.URI} (load it if your client supports skills) and also come with every "
+                             "vochub_search. If no source in the data "
                              "space covers the question, or the results are insufficient (needed facts missing, "
                              "outdated, or only a summary label), search external sources with your own web "
                              "tools. Start from the websites, labels and verification pages named in the "
@@ -43,6 +52,11 @@ mcp = MCPServer("accessibility-dataspace", version="0.1.0", middleware=[capture_
                              "means unknown, not absent. Cite every claim with the record's own page (url in "
                              "provenance.records), say who backs it (its basis: certified, official, self-declared, "
                              "crowd-sourced), and whether it came from the data space or from an external source.")
+
+
+@mcp.resource(skill.URI, name=skill.NAME, description=skill.DESCRIPTION, mime_type="text/markdown")
+async def answer_rules() -> str:
+    return await _skill_md()
 
 
 async def _get_json(url: str, **params):
@@ -69,6 +83,14 @@ async def _spec(dataset: dict) -> dict:
         spec = yaml.safe_load(r.text)
     _specs[url] = (time.monotonic(), spec)
     return spec
+
+
+TRUST = ("certified", "official", "self_declared", "crowd_sourced")
+
+
+def _trust_rank(hit: dict) -> int:
+    methods = (hit.get("assessment") or {}).get("methods") or []
+    return min((TRUST.index(m) for m in methods if m in TRUST), default=len(TRUST))
 
 
 def _short(text: str) -> str:
@@ -176,11 +198,15 @@ async def vochub_search(question: str, k: int = 5, language: str | None = None, 
 @logged
 async def catalog_search(query: str = "", theme: str | None = None, spatial: str | None = None,
                          language: str | None = None) -> dict:
-    """Find datasets in the data space that could answer the question. Without a query it lists all datasets.
-    The query matches words literally. Filter by theme slug, covered area
-    (substring, e.g. 'Ghent') or ISO 639-1 language. Each hit has the start of the description and
-    credentials_configured; get_openapi gives the full description, with how to query the dataset."""
+    """Find datasets in the data space that could answer the question. The catalog is small: call this once without
+    a query, which lists all datasets. A query matches words literally. Filter by theme slug or ISO 639-1 language; never pass a town to `spatial`
+    (it matches text only). Decide yourself from each hit's `spatial` which datasets cover the place: a country or
+    region covers its towns, names can be in any language (Gent/Ghent/Gand). Use every dataset that covers the place
+    and the kind of place asked, not just the first. Hits come in order of trust (`assessment`: certified, then
+    official, then self-declared and crowd-sourced): query them in that order. Each hit has the start of the
+    description and credentials_configured; get_openapi gives the full description, with how to query it."""
     hits = await _get_json(f"{CATALOG}/datasets", q=query, theme=theme, spatial=spatial, language=language)
+    hits.sort(key=_trust_rank)  # stable: keeps the catalog's order within one level
     creds = load_credentials(CREDENTIALS_FILE)
     return {"results": [{**{k: v for k, v in h.items() if k not in ("endpoint_url", "openapi_url")},
                          "description": _short(h["description"]), "credentials_configured": h["id"] in creds}
@@ -218,7 +244,16 @@ async def call_source_operation(dataset_id: str, operation_id: str, params: dict
     The connector adds the configured API key itself. Returns the source JSON plus provenance to cite.
     provenance.records lists, per record in the answer: name, url (the record's own page: cite this link for
     every fact from that record), basis (certified, official, self_declared, crowd_sourced or unknown), by whom,
-    label, and date. Sources without per-record evidence give provenance.basis for the whole dataset instead."""
+    label, and date (basis unknown on a search hit: the detail call has it). Sources without per-record evidence give
+    provenance.basis for the whole dataset instead. Use the source's own language in parameters.
+    Before you recommend a place, look it up by name in every other dataset that covers its town and kind of place,
+    and compare the facts that matter for the user's need. Trust certified (labels, on-site checks; a label covers
+    only its own criteria) over official over self-declared and crowd-sourced. Name the date of every fact. Measured
+    values beat a verdict when the user gives a limit. Unknown is not "no", and a place missing from a source proves
+    nothing. Same address or coordinates: probably one place; merge it and keep each citation. Conflicts: show both
+    and say which you trust and why. Two records from the same check count once.
+    Only one self-declared or crowd-sourced source: say so, and check the venue's own page and the label's
+    verification page on the web."""
     dataset = await _dataset(dataset_id)
     cred = load_credentials(CREDENTIALS_FILE).get(dataset_id)
     secret = cred["api_key"] if cred else None

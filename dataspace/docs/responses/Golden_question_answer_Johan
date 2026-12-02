@@ -1,3 +1,22 @@
+# Prompt
+
+Case 2 – Johan (Gent)
+Prompt 1:
+
+Gebruik de toegankelijkheidsdataspace (connector) en niet alleen het web.
+Ik wil een weekend naar Gent met mijn echtgenote, met de juiste info over bereikbaarheid en toegankelijkheid van onze voordeur tot de deur van het hotel en van elke bezienswaardigheid, zodat zij niet mijn hulpmotor moet zijn. Ik rij in een manuele rolstoel van 68 cm breed en 90 cm lang, mijn draaicirkel is 120 cm en ik neem zelf een drempel van maximaal 5 cm. Waar vind ik een aangepast toilet, en welke drempels en hellingen wachten mij?
+
+Follow-up (shows measured values against his limits):
+
+Zet de gemeten maten van het hotel naast mijn rolstoel: wat past zeker, wat niet, en wat is onbekend? Zeg per maat uit welke bron en welk jaar ze komt.
+
+The answer should show Novotel Gent Centrum:
+
+doors of 78, 77 and 80 cm: these fit;
+toilet front 116 cm, less than his 120 cm turning circle: tight;
+steep slope at the main entrance (Toerisme Vlaanderen 2026) against the step-free entrance on Goudenleeuwplein (ToeVla 2020);
+ToeVla's "< 90 cm" door entry can't be checked against 68 cm.
+
 
 # Question
 
