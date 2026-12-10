@@ -355,7 +355,8 @@
       "enabled": true,
       "realmRoles": [
         "admin",
-        "user"
+        "user",
+        "default-roles-dataspace"
       ],
       "credentials": [
         {
@@ -372,7 +373,8 @@
       "username": "user",
       "enabled": true,
       "realmRoles": [
-        "user"
+        "user",
+        "default-roles-dataspace"
       ],
       "credentials": [
         {
@@ -478,5 +480,13 @@
   },
   "defaultOptionalClientScopes": [
     "offline_access"
+  ],
+  "scopeMappings": [
+    {
+      "clientScope": "offline_access",
+      "roles": [
+        "offline_access"
+      ]
+    }
   ]
 }
