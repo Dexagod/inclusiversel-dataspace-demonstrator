@@ -1,7 +1,7 @@
 PY := uv run --python 3.12
 COMPONENTS := catalog connector vochub
 
-.PHONY: calls up up-catalog up-vochub up-connector down check test logs clean
+.PHONY: auth-check reset-auth calls up up-catalog up-vochub up-connector down check test logs clean
 
 up:            ## start the stack
 	@test -f .env || cp .env.example .env
@@ -32,6 +32,19 @@ calls:         ## summary of the connector's logged tool calls (needs CALL_LOG=1
 
 logs:
 	docker compose logs -f
+
+reset-auth:    ## drop Keycloak's database and re-import auth/realm.json (loses accounts made in its console)
+	docker compose stop auth
+	docker compose rm -f auth
+	docker volume rm accessibility-dataspace_auth-data
+	docker compose up -d --wait auth
+
+auth-check:    ## fetch a seeder token and print its main claims (never the token)
+	@set -a; . ./.env; set +a; \
+	curl -s -d grant_type=client_credentials -d client_id=seeder -d client_secret="$$SEEDER_CLIENT_SECRET" \
+	  http://localhost:8080/auth/realms/dataspace/protocol/openid-connect/token | python3 -c "import sys,json,base64; \
+	t=json.load(sys.stdin)['access_token'].split('.')[1]; c=json.loads(base64.urlsafe_b64decode(t+'='*(-len(t)%4))); \
+	print({k: c.get(k) for k in ('iss','aud','azp')}, c['realm_access']['roles'])"
 
 clean:         ## stop and delete all volumes (catalog registrations and vectors)
 	docker compose down -v

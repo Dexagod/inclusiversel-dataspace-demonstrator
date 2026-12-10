@@ -1,10 +1,10 @@
+import pytest
 import json
 
-import pytest
-from fastapi.testclient import TestClient
 from rdflib import Graph
 
-OPENAPI = {"openapi": "3.1.0", "info": {"title": "Test", "version": "1"}, "paths": {}}
+from conftest import OPENAPI
+
 REG = {
     "id": "test-places",
     "title": "Example Ghent places",
@@ -21,25 +21,6 @@ REG = {
     "distributions": [{"url": "https://example.org/guide.pdf", "media_type": "application/pdf", "title": "Guide"}],
     "assessment": {"methods": ["certified", "crowd_sourced"], "note": "verified=true: checked on site."},
 }
-
-
-@pytest.fixture
-def client(tmp_path, monkeypatch):
-    monkeypatch.setenv("DATA_DIR", str(tmp_path))
-    import importlib
-
-    import app as app_module
-
-    importlib.reload(app_module)
-
-    async def ok(url):
-        if "broken" in url:
-            raise app_module.HTTPException(422, "openapi_url could not be fetched")
-        return OPENAPI
-
-    monkeypatch.setattr(app_module, "fetch_openapi", ok)
-    with TestClient(app_module.app) as c:
-        yield c
 
 
 def test_register_search_and_get(client):

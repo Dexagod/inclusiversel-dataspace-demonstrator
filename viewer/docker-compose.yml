@@ -3,12 +3,48 @@ services:
   viewer:
     build: .
     restart: unless-stopped  # come back after a reboot, like the data space
-    ports:
-      - "127.0.0.1:8090:8090"
     environment:
       CATALOG_URL: http://catalog:8000
       VOCHUB_URL: http://vochub:8000
       CONNECTOR_URL: http://connector:8800
+      AUTH_PUBLIC_URL: ${AUTH_PUBLIC_URL:-http://localhost:8080/auth}
+      VIEWER_PUBLIC_URL: ${VIEWER_PUBLIC_URL:-http://localhost:8090}
+    networks:
+      - dataspace
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+  # Login in front of the viewer: it is not published itself, so every request passes here.
+  oauth2-proxy:
+    image: quay.io/oauth2-proxy/oauth2-proxy:v7.12.0
+    restart: unless-stopped
+    depends_on: [viewer]
+    ports:
+      - "${VIEWER_BIND:-127.0.0.1}:8090:4180"
+    command:
+      - --provider=keycloak-oidc
+      - --client-id=viewer
+      - --client-secret=${VIEWER_CLIENT_SECRET:?set in dataspace/.env}
+      - --cookie-secret=${OAUTH2_PROXY_COOKIE_SECRET:?set in dataspace/.env}
+      - --cookie-secure=${VIEWER_COOKIE_SECURE:-false}  # true behind https on the server
+      - --upstream=http://viewer:8090
+      - --http-address=0.0.0.0:4180
+      - --email-domain=*
+      - --oidc-email-claim=preferred_username  # accounts made in the Keycloak console may have no e-mail
+      - --pass-access-token
+      - --set-xauthrequest
+      - --reverse-proxy
+      - --cookie-refresh=4m  # access tokens last 5 min; renew from the refresh token so replay keeps working
+      - --whitelist-domain=${AUTH_PUBLIC_HOST:-localhost:8080}  # host[:port] of AUTH_PUBLIC_URL, for the logout redirect
+      - --oidc-issuer-url=${AUTH_PUBLIC_URL:-http://localhost:8080/auth}/realms/dataspace
+      - --skip-oidc-discovery
+      # Browser logs in at the public address; the back channel uses the internal one.
+      - --login-url=${AUTH_PUBLIC_URL:-http://localhost:8080/auth}/realms/dataspace/protocol/openid-connect/auth
+      - --redeem-url=http://auth:8080/auth/realms/dataspace/protocol/openid-connect/token
+      - --oidc-jwks-url=http://auth:8080/auth/realms/dataspace/protocol/openid-connect/certs
+      - --redirect-url=${VIEWER_PUBLIC_URL:-http://localhost:8090}/oauth2/callback
+      - --skip-provider-button  # straight to the Keycloak login, no intermediate page
+      - --skip-auth-route=^/health$
     networks:
       - dataspace
     read_only: true

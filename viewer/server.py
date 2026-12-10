@@ -1,6 +1,7 @@
 """Local, read-only viewer. Standard library only; no keys or source records."""
 
 import argparse
+import base64
 import json
 import os
 import re
@@ -8,7 +9,7 @@ import socket
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.error import HTTPError, URLError
-from urllib.parse import parse_qs, urlencode, urlsplit
+from urllib.parse import parse_qs, quote, urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 from call_logs import read_snapshot
 
@@ -79,7 +80,25 @@ def proxy_route(target):
     return service, path + suffix
 
 
-def make_handler(catalog_url, vochub_url, timeout=45, log_file=None, connector_url='http://localhost:8800'):
+def keycloak_logout_url(auth_public_url, viewer_public_url):
+    """Link that clears oauth2-proxy's cookie, then ends the Keycloak session and returns to the viewer."""
+    end_session = (auth_public_url.rstrip('/') + '/realms/dataspace/protocol/openid-connect/logout?'
+                   + urlencode({'client_id': 'viewer', 'post_logout_redirect_uri': viewer_public_url.rstrip('/') + '/'}))
+    return 'oauth2/sign_out?rd=' + quote(end_session, safe='')
+
+
+def token_roles(token):
+    """Realm roles from an access token's payload, unverified: display only, the connector checks the token itself."""
+    try:
+        payload = token.split('.')[1]
+        claims = json.loads(base64.urlsafe_b64decode(payload + '=' * (-len(payload) % 4)))
+        return [r for r in claims['realm_access']['roles'] if isinstance(r, str)]
+    except (AttributeError, IndexError, KeyError, TypeError, ValueError):
+        return []
+
+
+def make_handler(catalog_url, vochub_url, timeout=45, log_file=None, connector_url='http://localhost:8800',
+                 logout_url='oauth2/sign_out'):
     upstreams = {"catalog": base_url(catalog_url), "vochub": base_url(vochub_url)}
     opener = build_opener(ProxyHandler({}), NoRedirect())
     replay_url = base_url(connector_url) + '/demo/replay'
@@ -118,6 +137,13 @@ def make_handler(catalog_url, vochub_url, timeout=45, log_file=None, connector_u
             if not parsed.scheme and not parsed.netloc and parsed.path in ASSETS:
                 name, kind = ASSETS[parsed.path]
                 self.respond(200, (STATIC / name).read_bytes(), kind)
+                return
+            if self.path == '/api/me':
+                groups = self.headers.get('X-Forwarded-Groups', '')
+                self.respond(200, json.dumps({'user': self.headers.get('X-Forwarded-Preferred-Username'),
+                                              'groups': [g for g in groups.split(',') if g],
+                                              'roles': token_roles(self.headers.get('X-Forwarded-Access-Token', '')),
+                                              'logout_url': logout_url}).encode())
                 return
             if self.path == "/health":
                 self.respond(200, b'{"status":"ok"}')
@@ -177,11 +203,14 @@ def make_handler(catalog_url, vochub_url, timeout=45, log_file=None, connector_u
                     raise ValueError()
             except (ValueError, TypeError):
                 return self.error(400, 'Invalid tool, arguments or viewer identifier')
+            headers = {'Content-Type': 'application/json', 'Accept': 'application/json',
+                       'User-Agent': 'accessibility-dataspace-viewer-replay/0.1',
+                       'X-Demo-Client-Id': viewer_id}
+            token = self.headers.get('X-Forwarded-Access-Token')  # set by oauth2-proxy; sent only to the connector
+            if token:
+                headers['Authorization'] = 'Bearer ' + token
             try:
-                req = Request(replay_url, data=json.dumps({'tool': body['tool'], 'args': body['args']}).encode(),
-                              headers={'Content-Type': 'application/json', 'Accept': 'application/json',
-                                       'User-Agent': 'accessibility-dataspace-viewer-replay/0.1',
-                                       'X-Demo-Client-Id': viewer_id})
+                req = Request(replay_url, data=json.dumps({'tool': body['tool'], 'args': body['args']}).encode(), headers=headers)
                 with opener.open(req, timeout=75) as response:
                     raw = response.read(MAX_RESPONSE + 1)
                     if len(raw) > MAX_RESPONSE:
@@ -191,6 +220,8 @@ def make_handler(catalog_url, vochub_url, timeout=45, log_file=None, connector_u
                     self.respond(200, raw)
             except HTTPError as exc:
                 exc.close()
+                if exc.code in (401, 403):
+                    return self.error(exc.code, 'The connector refused your login for replay. Log out and sign in again.')
                 self.error(502, f'Connector replay returned HTTP {exc.code}; check the tool arguments and connector version')
             except (TimeoutError, socket.timeout):
                 self.error(504, 'Replay timed out; the request may still have completed at the source')
@@ -210,7 +241,9 @@ def main():
     handler = make_handler(os.environ.get("CATALOG_URL", "http://localhost:8001"),
                            os.environ.get("VOCHUB_URL", "http://localhost:8002"),
                            log_file=os.environ.get('VIEWER_LOG_FILE'),
-                           connector_url=os.environ.get('CONNECTOR_URL', 'http://localhost:8800'))
+                           connector_url=os.environ.get('CONNECTOR_URL', 'http://localhost:8800'),
+                           logout_url=keycloak_logout_url(os.environ.get('AUTH_PUBLIC_URL', 'http://localhost:8080/auth'),
+                                                          os.environ.get('VIEWER_PUBLIC_URL', 'http://localhost:8090')))
     server = ThreadingHTTPServer((args.host, args.port), handler)
     print(f"Data space viewer: http://{args.host}:{server.server_port}", flush=True)
     try:

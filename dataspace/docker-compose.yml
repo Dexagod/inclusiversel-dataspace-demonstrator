@@ -1,14 +1,50 @@
 name: accessibility-dataspace
 
 services:
+  auth:
+    image: quay.io/keycloak/keycloak:26.4.7
+    command: start --import-realm
+    restart: unless-stopped  # come back after a reboot
+    ports: ["${AUTH_BIND:-127.0.0.1}:8080:8080"]  # login pages and token endpoint; the reverse proxy exposes /auth
+    environment:
+      KC_DB: dev-file  # shortcut: single-node H2 on a volume; upgrade to Postgres before real pilot use
+      KC_HTTP_ENABLED: "true"  # TLS ends at the reverse proxy
+      KC_HTTP_RELATIVE_PATH: /auth
+      KC_HOSTNAME: ${AUTH_PUBLIC_URL:-http://localhost:8080/auth}  # the issuer in every token
+      KC_HOSTNAME_BACKCHANNEL_DYNAMIC: "true"  # catalog and connector reach it as http://auth:8080
+      KC_PROXY_HEADERS: xforwarded
+      KC_HEALTH_ENABLED: "true"
+      KC_BOOTSTRAP_ADMIN_USERNAME: admin  # master realm only; unrelated to the realm's preset admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KC_ADMIN_PASSWORD:?set in dataspace/.env}
+      # Keycloak reads these itself to fill the ${...} placeholders in realm.json at import
+      SEEDER_CLIENT_SECRET: ${SEEDER_CLIENT_SECRET:?set in dataspace/.env}
+      VIEWER_CLIENT_SECRET: ${VIEWER_CLIENT_SECRET:?set in dataspace/.env}
+      VIEWER_PUBLIC_URL: ${VIEWER_PUBLIC_URL:-http://localhost:8090}
+      AUTH_TRUSTED_HOST: ${AUTH_TRUSTED_HOST:-localhost}
+      PRESET_ADMIN_PASSWORD: ${PRESET_ADMIN_PASSWORD:?set in dataspace/.env}
+      PRESET_USER_PASSWORD: ${PRESET_USER_PASSWORD:?set in dataspace/.env}
+    volumes:
+      - ./auth/realm.json:/opt/keycloak/data/import/realm.json:ro
+      - auth-data:/opt/keycloak/data  # the h2 subdirectory does not exist in the image, so a volume there would be root-owned
+    healthcheck:  # the image has no curl; port 9000 is Keycloak's management interface
+      test: ["CMD-SHELL", "exec 3<>/dev/tcp/127.0.0.1/9000 && echo -e 'GET /auth/health/ready HTTP/1.0\\r\\n\\r\\n' >&3 && grep -q UP <&3"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
+
   catalog:
     build: ./catalog
     restart: unless-stopped  # come back after a reboot
     ports: ["${CATALOG_BIND:-127.0.0.1}:8001:8000"]  # 0.0.0.0 publishes it, including write endpoints
     environment:
       CATALOG_BASE_URL: ${CATALOG_BASE_URL:-http://localhost:8001}
+      AUTH_PUBLIC_URL: ${AUTH_PUBLIC_URL:-http://localhost:8080/auth}
+      AUTH_JWKS_URL: ${AUTH_JWKS_URL:-http://auth:8080/auth/realms/dataspace/protocol/openid-connect/certs}
     volumes:
       - catalog-data:/data
+    depends_on:
+      auth: { condition: service_healthy }
 
   vochub-vectors:
     image: qdrant/qdrant:v1.20.0
@@ -37,14 +73,19 @@ services:
       SOURCE_URL_MAP: ${SOURCE_URL_MAP:-}
       CREDENTIALS_FILE: /config/credentials.yaml
       CALL_LOG: ${CALL_LOG:-0}  # 1: one JSON line per tool call (make calls); holds the users' questions
+      AUTH_PUBLIC_URL: ${AUTH_PUBLIC_URL:-http://localhost:8080/auth}
+      AUTH_JWKS_URL: ${AUTH_JWKS_URL:-http://auth:8080/auth/realms/dataspace/protocol/openid-connect/certs}
+      CONNECTOR_PUBLIC_URL: ${CONNECTOR_PUBLIC_URL:-http://localhost:8800}
     extra_hosts: ["host.docker.internal:host-gateway"]  # reach SSH tunnels on the host (Linux; built in on Docker Desktop)
     volumes:
       - ./config:/config:ro
     depends_on:
+      auth: { condition: service_healthy }
       catalog: { condition: service_healthy }
       vochub: { condition: service_healthy }
 
 volumes:
+  auth-data:
   catalog-data:
   vochub-vectors:
   vochub-data:

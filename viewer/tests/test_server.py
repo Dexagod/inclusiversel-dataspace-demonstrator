@@ -1,4 +1,5 @@
 """Offline HTTP contract tests. All data is fictional; no external requests."""
+import base64
 import json
 import sys
 import threading
@@ -6,12 +7,12 @@ import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.error import HTTPError
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, quote, urlsplit
 from urllib.request import Request, urlopen
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from server import base_url, make_handler, proxy_route
+from server import base_url, keycloak_logout_url, make_handler, proxy_route
 
 CATALOGS = [{"id": "belgium", "country": "BEL", "title": "Accessibility data space catalog: Belgium", "datasets": ["fictional-venues"]},
             {"id": "france", "country": "FRA", "title": "Accessibility data space catalog: France", "datasets": ["fictional-museums"]},
@@ -28,11 +29,13 @@ CONTEXT = {"text": "# Fictional context\n\nPrefer **recent, audited facts**.\n\n
 
 class Stub(BaseHTTPRequestHandler):
     requests = []
+    auth = []  # Authorization header of every request received
 
     def log_message(self, *_args):
         pass
 
     def do_POST(self):
+        self.auth.append(self.headers.get('Authorization'))
         payload = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
         assert self.path == '/demo/replay'
         assert payload == {'tool': 'catalog_search', 'args': {'query': 'fictional'}}
@@ -44,6 +47,7 @@ class Stub(BaseHTTPRequestHandler):
 
     def do_GET(self):
         self.requests.append(self.path)
+        self.auth.append(self.headers.get('Authorization'))
         path = urlsplit(self.path).path
         query = parse_qs(urlsplit(self.path).query)
         if path == "/datasets/redirect":
@@ -114,6 +118,44 @@ class ViewerTests(unittest.TestCase):
             urlopen(req)
         self.assertEqual(error.exception.code, 403)
         self.assertEqual(self.request('/api/logs/replay', 'POST')[0], 415)
+
+    def replay(self, **headers):
+        payload = json.dumps({'tool': 'catalog_search', 'args': {'query': 'fictional'}, 'viewer_id': 'fixture-client'}).encode()
+        Stub.auth.clear()
+        with urlopen(Request(self.url + '/api/logs/replay', data=payload, headers={'Content-Type': 'application/json', **headers})):
+            pass
+        return list(Stub.auth)
+
+    def test_replay_forwards_access_token(self):
+        self.assertEqual(self.replay(**{'X-Forwarded-Access-Token': 'abc'}), ['Bearer abc'])
+
+    def test_replay_without_token_sends_none(self):
+        self.assertEqual(self.replay(), [None])
+
+    def test_me_reads_forwarded_headers(self):
+        def b64(d):
+            return base64.urlsafe_b64encode(json.dumps(d).encode()).rstrip(b'=').decode()
+        token = f"{b64({'alg': 'none'})}.{b64({'realm_access': {'roles': ['user', 'admin']}})}.sig"
+        req = Request(self.url + '/api/me', headers={'X-Forwarded-Preferred-Username': 'ana', 'X-Forwarded-Groups': '/pilots/ghent,/pilots/leuven', 'X-Forwarded-Access-Token': token})
+        with urlopen(req) as response:
+            self.assertEqual(json.load(response), {'user': 'ana', 'groups': ['/pilots/ghent', '/pilots/leuven'], 'roles': ['user', 'admin'], 'logout_url': 'oauth2/sign_out'})
+            self.assertEqual(response.headers['Cache-Control'], 'no-store')
+
+    def test_me_without_headers_or_with_garbage_token(self):
+        for headers in ({}, {'X-Forwarded-Access-Token': 'not-a-jwt'}):
+            with urlopen(Request(self.url + '/api/me', headers=headers)) as response:
+                self.assertEqual(json.load(response), {'user': None, 'groups': [], 'roles': [], 'logout_url': 'oauth2/sign_out'})
+
+    def test_upstream_reads_send_no_token(self):
+        Stub.auth.clear()
+        req = Request(self.url + '/api/catalog/datasets', headers={'X-Forwarded-Access-Token': 'abc'})
+        with urlopen(req):
+            pass
+        self.assertEqual(Stub.auth, [None])
+
+    def test_logout_url_ends_keycloak_session(self):
+        url = keycloak_logout_url('http://localhost:8080/auth', 'https://example.org/viewer')
+        self.assertEqual(url, 'oauth2/sign_out?rd=' + quote('http://localhost:8080/auth/realms/dataspace/protocol/openid-connect/logout?client_id=viewer&post_logout_redirect_uri=https%3A%2F%2Fexample.org%2Fviewer%2F', safe=''))
 
     def test_assets_and_health(self):
         for path in ["/", "/app.js", "/logs.mjs", "/styles.css", "/model.mjs", "/markdown.mjs", "/vendor/markdown-it.mjs", "/favicon.svg", "/health"]:

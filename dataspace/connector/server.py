@@ -11,10 +11,12 @@ from urllib.parse import urlencode
 
 import httpx
 import yaml
+from mcp.server.auth.settings import AuthSettings
 from mcp.server.mcpserver import MCPServer
 from mcp.types import TextContent
 from starlette.responses import JSONResponse
 
+import auth
 from evidence import records
 from request_identity import capture_requester, http_identity, requester
 import skill
@@ -32,6 +34,7 @@ SPEC_TTL = float(os.environ.get("SPEC_CACHE_S", "3600"))  # OpenAPI documents ra
 HIT_DESCRIPTION = 300  # characters of a dataset's description in catalog_search hits; get_openapi gives all of it
 # One JSON line per tool call on stdout. Off by default: the arguments hold the users' questions.
 CALL_LOG = os.environ.get("CALL_LOG", "").lower() in {"1", "true", "yes"}
+CONNECTOR_PUBLIC_URL = os.environ.get("CONNECTOR_PUBLIC_URL", "http://localhost:8800").rstrip("/")
 
 
 async def _skill_md() -> str:
@@ -39,6 +42,9 @@ async def _skill_md() -> str:
 
 
 mcp = MCPServer("accessibility-dataspace", version="0.1.0", middleware=[capture_requester],
+                token_verifier=auth.KeycloakVerifier(),
+                auth=AuthSettings(issuer_url=auth.ISSUER, resource_server_url=CONNECTOR_PUBLIC_URL + "/mcp",
+                                  validate_token_resource=False),  # the verifier checks the audience itself
                 extensions=[skill.Skills(lambda: _skill_md())],
                 instructions="Read-only access to an accessibility data space. Workflow: vochub_search, "
                              "catalog_search, get_openapi, call_source_operation. The rules for answering are the skill "
@@ -155,6 +161,9 @@ REPLAY_TOOLS = {'vochub_search', 'catalog_search', 'catalog_get_dataset', 'get_o
 @mcp.custom_route('/demo/replay', methods=['POST'])
 async def replay_call(request):
     """Repeat an existing read-only MCP tool, with the same SDK argument validation."""
+    claims = await auth.check_bearer(request)
+    if isinstance(claims, JSONResponse):
+        return claims
     if request.headers.get('content-type', '').split(';')[0] != 'application/json':
         return JSONResponse({'error': 'JSON required'}, status_code=415)
     raw = bytearray()
@@ -168,7 +177,7 @@ async def replay_call(request):
             raise ValueError()
     except (ValueError, TypeError):
         return JSONResponse({'error': 'Choose a supported read-only tool and its arguments'}, status_code=400)
-    token = requester.set({**http_identity(request), 'client_name': 'Data space viewer replay',
+    token = requester.set({**http_identity(request), **auth.identity(claims), 'client_name': 'Data space viewer replay',
                            'request_id': uuid.uuid4().hex})
     try:
         result = await mcp.call_tool(body['tool'], body['args'])

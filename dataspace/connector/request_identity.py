@@ -1,6 +1,10 @@
 """Allowlisted request metadata for demo logs; never capture credentials or all headers."""
 from contextvars import ContextVar
 
+from mcp.server.auth.middleware.auth_context import get_access_token
+
+import auth
+
 requester = ContextVar('call_requester', default={})
 
 
@@ -21,6 +25,9 @@ def http_identity(request):
 
 async def capture_requester(ctx, call_next):
     info = http_identity(ctx.request)
+    access = get_access_token()
+    if access:  # verified by the SDK; only the user's names, never the token
+        info.update(auth.identity(access.claims or {}))
     if ctx.request_id is not None:
         info['request_id'] = str(ctx.request_id)[:512]
     info['protocol_version'] = str(ctx.protocol_version)[:512]

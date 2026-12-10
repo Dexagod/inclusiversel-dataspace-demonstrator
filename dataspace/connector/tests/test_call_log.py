@@ -3,6 +3,7 @@ import json
 
 import calls
 import server
+from conftest import token
 
 
 def test_logged_writes_one_line_without_the_data(monkeypatch, capsys):
@@ -55,7 +56,7 @@ def request_for(body=None):
         return {'type': 'http.request', 'body': raw, 'more_body': False}
     return Request({'type': 'http', 'method': 'POST', 'path': '/demo/replay',
                     'headers': [(b'content-type', b'application/json'), (b'user-agent', b'Fictional client'),
-                                (b'mcp-session-id', b'fixture-session'), (b'authorization', b'fictional-secret')],
+                                (b'mcp-session-id', b'fixture-session'), (b'authorization', b'Bearer ' + token().encode())],
                     'client': ('127.0.0.1', 1234)}, receive)
 
 
@@ -70,7 +71,7 @@ def test_request_metadata_is_allowlisted_and_scoped():
         first, second = await asyncio.gather(capture_requester(context('one'), handle), capture_requester(context('two'), handle))
         assert first['request_id'] == 'one' and second['request_id'] == 'two'
         assert first['client_name'] == 'Example' and first['session_id'] == 'fixture-session'
-        assert 'secret' not in json.dumps(first) and 'authorization' not in first
+        assert token() not in json.dumps(first) and 'eyJ' not in json.dumps(first) and 'authorization' not in first
         assert requester.get() == {}
     asyncio.run(run())
 
@@ -87,6 +88,7 @@ def test_replay_runs_validated_tool_and_logs_as_viewer(monkeypatch, capsys):
     assert json.loads(body['result']['content'][0]['text'])['results'] == []
     entry = json.loads(capsys.readouterr().out)
     assert entry['requester']['client_name'] == 'Data space viewer replay'
+    assert entry['requester']['user'] == 'alice' and entry['requester']['subject'] == 'sub-123'
     assert entry['call_id'] and entry['args']['query'] == 'fictional'
     assert entry['args']['theme'] is None
     assert requester.get() == {}

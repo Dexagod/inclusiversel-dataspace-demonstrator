@@ -33,8 +33,11 @@ Configuration is via process environment; the viewer does **not** read `.env`:
 | `VOCHUB_URL` | `http://localhost:8002` | Vocabulary hub base URL |
 | `VIEWER_HOST` | `127.0.0.1` | Listener address |
 | `VIEWER_PORT` | `8090` | Listener port |
+| `AUTH_PUBLIC_URL`, `VIEWER_PUBLIC_URL` | `http://localhost:8080/auth`, `http://localhost:8090` | Where the sign-out link sends the browser (Keycloak logout, then back to the viewer) |
+| `CONNECTOR_URL` | `http://localhost:8800` | Connector for replays |
 
 `python3 viewer/server.py --host 127.0.0.1 --port 8091` also selects the listener.
+Run this way the viewer has no login and sends no token, so the connector refuses replays (401); the rest works. Use `make up` below for the login.
 Use a modern browser with JavaScript enabled. Node.js 18+ is needed only for tests.
 
 On a server the viewer is published under `/viewer/`, e.g. https://dataspace.example.org/viewer/.
@@ -48,9 +51,13 @@ make -C viewer up
 make -C viewer down
 ```
 
-This is an independent Compose project and container on port 8090. It does not
-modify or restart the data space or source services. The port is bound to loopback.
-To publish it on a server (during presentations only; it has no authentication), put
+This is an independent Compose project on port 8090, served by an `oauth2-proxy`
+container that logs users in through Keycloak (client `viewer`); the viewer itself publishes no
+port. `make up` reads `VIEWER_CLIENT_SECRET`, `OAUTH2_PROXY_COOKIE_SECRET`, `AUTH_PUBLIC_URL`,
+`VIEWER_PUBLIC_URL` (and `VIEWER_COOKIE_SECURE=true` behind https) from `../dataspace/.env`.
+Compose refuses to start without `VIEWER_CLIENT_SECRET` and `OAUTH2_PROXY_COOKIE_SECRET` (exactly 32 bytes: `openssl rand -base64 32 | head -c 32`); on a server also set `AUTH_PUBLIC_HOST` (host[:port] of `AUTH_PUBLIC_URL`, for the logout redirect). All settings: "Keycloak login" in [`../dataspace/README.md`](../dataspace/README.md#keycloak-login). The preset accounts `admin` and `user` can both sign in. Tokens last 5 minutes; oauth2-proxy refreshes them, and sign-out also ends the Keycloak session. Every signed-in account sees every page; replay forwards the user's own token to the connector.
+It does not modify or restart the data space or source services. The port is bound to loopback.
+To publish it on a server (set `VIEWER_PUBLIC_URL` to `https://<host>/viewer`), put
 it behind Caddy or nginx under `/viewer/` (its paths are relative, so the root works too): see "Reverse proxy: Caddy or nginx" in
 [`../dataspace/README.md`](../dataspace/README.md#reverse-proxy-caddy-or-nginx).
 

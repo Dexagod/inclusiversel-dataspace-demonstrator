@@ -17,16 +17,29 @@ MOBILITY=off leaves out, and removes if present, the datasets of the *-mobility 
 
 import os
 import sys
+import time
 from pathlib import Path
 
 import httpx
 import yaml
+
+from seeder_token import seeder_token
 
 HERE = Path(__file__).parent
 CATALOG = os.environ.get("CATALOG_URL", "http://localhost:8001").rstrip("/")
 VOCHUB = os.environ.get("VOCHUB_URL", "http://localhost:8002").rstrip("/")
 RESTRICTED = "licence-restricted"
 MOBILITY = os.environ.get("MOBILITY", "on").lower() not in {"off", "0", "false", "no"}
+
+
+_auth: dict = {}
+
+
+def admin() -> dict:
+    """Authorization header for catalog writes; refetched after 4 minutes, as Keycloak's tokens last 5."""
+    if time.monotonic() - _auth.get("at", float("-inf")) > 240:
+        _auth.update(at=time.monotonic(), headers={"Authorization": f"Bearer {seeder_token()}"})
+    return _auth["headers"]
 
 
 def register(public: bool = False) -> int:
@@ -37,11 +50,11 @@ def register(public: bool = False) -> int:
         why = "private" if public and private else \
             "mobility off" if not MOBILITY and reg.get("catalog", "").endswith("-mobility") else None
         if why:
-            r = httpx.delete(f"{CATALOG}/datasets/{reg['id']}", timeout=30)
+            r = httpx.delete(f"{CATALOG}/datasets/{reg['id']}", headers=admin(), timeout=30)
             print(f"- {r.status_code} {reg['id']} ({why}: removed)" if r.status_code != 404 else f"- {reg['id']} ({why}: not registered)")
             failed += r.status_code not in (204, 404)
             continue
-        r = httpx.put(f"{CATALOG}/datasets/{reg['id']}", json=reg, timeout=30)
+        r = httpx.put(f"{CATALOG}/datasets/{reg['id']}", json=reg, headers=admin(), timeout=30)
         print(f"{'+' if r.is_success else '!'} {r.status_code} {reg['id']}" + ("" if r.is_success else f": {r.text[:300]}"))
         failed += not r.is_success
     return failed
@@ -116,7 +129,7 @@ def keep_one_version(new: dict, entry: dict, present: list[dict]) -> int:
 def clear_catalog() -> int:
     failed = 0
     for d in httpx.get(f"{CATALOG}/datasets", timeout=30).json():
-        r = httpx.delete(f"{CATALOG}/datasets/{d['id']}", timeout=30)
+        r = httpx.delete(f"{CATALOG}/datasets/{d['id']}", headers=admin(), timeout=30)
         print(f"- {r.status_code} {d['id']}")
         failed += not r.is_success
     return failed

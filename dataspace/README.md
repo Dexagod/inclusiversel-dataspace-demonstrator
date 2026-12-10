@@ -2,7 +2,7 @@
 
 A small, runnable data space for accessibility information: publishers register their APIs in a DCAT catalog, a vocabulary hub holds domain knowledge, and an MCP connector lets an AI agent find a source, read its OpenAPI and query it, with per-source API keys handled by the connector.
 
-Research demonstrator of the [KNoWS team](https://knows.idlab.ugent.be) (Ghent University). Open source, public data only. No authentication between components in this version.
+Research demonstrator of the [KNoWS team](https://knows.idlab.ugent.be) (Ghent University). Open source, public data only. The connector and the viewer need a login (Keycloak), see [Keycloak login](#keycloak-login).
 
 ## Components
 
@@ -34,7 +34,7 @@ The first build downloads the embedding model (about 220 MB) into the vochub ima
 
 ## Running on a remote server
 
-The stack runs the same way on a server. Clone the repository there, copy the PictoAccess place files (git-ignored) into `sources/pictoaccess/pictoaccess_dump/places/` (see the [repository README](../README.md#deploy-to-a-server) for the `rsync` command), then run `make up` in `dataspace/` and `make up public` in `sources/` (`make up full` if the connector is not published; see [Public and full content](../sources/README.md#public-and-full-content)). The [repository README](../README.md#deploy-to-a-server) compares the two set-ups: A, the connector on your machine (keys stay local), and B, everything on the server with the connector published for ChatGPT and other web-hosted agents, without authentication and online only during presentations.
+The stack runs the same way on a server. Clone the repository there, copy the PictoAccess place files (git-ignored) into `sources/pictoaccess/pictoaccess_dump/places/` (see the [repository README](../README.md#deploy-to-a-server) for the `rsync` command), then run `make up` in `dataspace/` and `make up public` in `sources/` (`make up full` if the connector is not published; see [Public and full content](../sources/README.md#public-and-full-content)). The [repository README](../README.md#deploy-to-a-server) compares the two set-ups: A, the connector on your machine (keys stay local), and B, everything on the server with the connector published for ChatGPT and other web-hosted agents, behind the Keycloak login.
 
 - **By default every port is bound to `127.0.0.1`**, so nothing is reachable from outside until you open it on purpose. The services reach each other over Docker's network, not over these ports.
 - **Every service restarts after a reboot** (`restart: unless-stopped`); registrations, vectors and the transit cache are on Docker volumes and survive. Stop the stack for good with `make down`.
@@ -45,11 +45,12 @@ The stack runs the same way on a server. Clone the repository there, copy the Pi
 
 | Port | Service | Open to the outside? |
 | --- | --- | --- |
-| **8800** | connector, MCP endpoint `/mcp` | **Yes: this is the only port an agent needs.** Publish it through a reverse proxy with HTTPS; it has no authentication (see below) |
-| 8001 | catalog: DCAT export, search, SPARQL, registration | Optional, to publish the DCAT catalog. It also serves `POST`/`PUT`/`DELETE /datasets` without authentication, so expose only `GET` (see below) |
+| **8800** | connector, MCP endpoint `/mcp` | **Yes: this is the only port an agent needs.** Publish it through a reverse proxy with HTTPS; it needs a Keycloak login (see below) |
+| 8001 | catalog: DCAT export, search, SPARQL, registration | Optional, to publish the DCAT catalog. Writes need an `admin` token, but expose only `GET` anyway (see below) |
 | 8002 | vocabulary hub | No. Ingestion has no authentication; reach it through an SSH tunnel |
 | 8102 to 8107 | source proxies (in `../sources`) | No. The catalog and connector call them over the Docker network, and the PictoAccess proxy serves non-public data |
-| 8090 | [viewer](../viewer/README.md) (separate Compose project) | Optional, read-only, through the reverse proxy under `/viewer/` |
+| 8090 | [viewer](../viewer/README.md) (separate Compose project), served by oauth2-proxy | Optional, through the reverse proxy under `/viewer/`; login required |
+| 8080 | Keycloak (`auth`), login pages and token endpoint | **Yes, if the connector or viewer is published:** through the reverse proxy under `/auth/` (agents and browsers log in there) |
 
 ### Settings
 
@@ -63,6 +64,8 @@ In `dataspace/.env` (read by Compose; restart with `make up` after a change):
 | `VOCHUB_BIND` | `127.0.0.1` | Keep |
 | `ACCESLIBRE_API_KEY`, `TOEVLA_API_TOKEN` | | Source API keys, as on a laptop |
 | `CALL_LOG` | `0` | `1` logs every tool call of the connector (see [Logging tool calls](#logging-tool-calls)); it records the users' questions, so switch it on only to analyse |
+
+The login settings are in [Keycloak login](#keycloak-login) below. The six secrets there have no default: the five of Keycloak, the seeder and the preset accounts are needed by **every `docker compose` command in this folder (and `make -C ../viewer up`), which fails until they are set in `dataspace/.env`**; the cookie secret is needed by the viewer.
 
 In `sources/.env`: `SOURCES_BIND` (default `127.0.0.1`, keep it).
 
@@ -84,13 +87,50 @@ services:
 
 Use the address from `sudo ss -ltnp '( sport = :443 )'`: `host-gateway` works when the proxy listens on all interfaces, the LAN address when it is bound to one (as Caddy is next to Tailscale). Then `make up` and `make register` in `../sources`. If the LAN address changes, update the file. `SOURCE_URL_MAP` is no alternative here: only the connector reads it, not the catalog.
 
+### Keycloak login
+
+The connector and the viewer need a login; the catalog needs an `admin` token for writes ([ADR 0012](docs/adr/0012-authentication-keycloak.md)). A Keycloak service (`auth`, port 8080, path `/auth`) runs in this Compose project, with realm `dataspace` from `auth/realm.json`.
+
+- **Accounts:** `admin` (roles `admin` and `user`) and `user` (role `user`), with the passwords from `PRESET_ADMIN_PASSWORD` and `PRESET_USER_PASSWORD`. Both can use the connector and the viewer. More accounts are made in the Keycloak admin console at `http://localhost:8080/auth/admin` (on a server through an SSH tunnel, `ssh -L 8080:127.0.0.1:8080`: the reverse proxy does not publish it; log in to the master realm as `admin` with `KC_ADMIN_PASSWORD`; that user is unrelated to the realm's preset `admin`). **Give each new account the `user` role** (Role mapping, Assign role); without it the connector refuses its tokens. New accounts need an e-mail address (Keycloak asks for one at the first login), not a verified one.
+- **Import happens once.** `realm.json` is read only when Keycloak starts on an empty database. Changing it, or a preset password, needs `make reset-auth`, which drops Keycloak's volume and imports again. It **deletes accounts made by hand** and the dynamic client registrations (agents log in again).
+- **Check:** `make auth-check` fetches a token for the `seeder` client and prints its issuer, audience, client and roles (never the token).
+- **No sign-up, e-mail or password reset.**
+
+Set these in `dataspace/.env` (the viewer reads the same file; there is no separate one). Generate each secret with `openssl rand -base64 24`, except the cookie secret.
+
+| Variable | Local default | On a server (`https://dataspace.example.org`) |
+| --- | --- | --- |
+| `KC_ADMIN_PASSWORD` | **required** | a long random password; Keycloak console login |
+| `SEEDER_CLIENT_SECRET` | **required** | random; used by `seed.py` and the end-to-end test |
+| `VIEWER_CLIENT_SECRET` | **required** | random; used by oauth2-proxy |
+| `OAUTH2_PROXY_COOKIE_SECRET` | **required** | **exactly 32 bytes:** `openssl rand -base64 32 \| head -c 32` |
+| `PRESET_ADMIN_PASSWORD`, `PRESET_USER_PASSWORD` | **required** | passwords of the preset accounts |
+| `AUTH_PUBLIC_URL` | `http://localhost:8080/auth` | `https://dataspace.example.org/auth`: the issuer in every token and the address in browsers |
+| `AUTH_PUBLIC_HOST` | `localhost:8080` | `dataspace.example.org`: host[:port] of `AUTH_PUBLIC_URL`; oauth2-proxy only lets the logout redirect go there |
+| `CONNECTOR_PUBLIC_URL` | `http://localhost:8800` | `https://dataspace.example.org`: the connector advertises `<this>/mcp` to clients |
+| `VIEWER_PUBLIC_URL` | `http://localhost:8090` | `https://dataspace.example.org/viewer`: login redirect target |
+| `VIEWER_COOKIE_SECURE` | `false` | `true` (the server is HTTPS) |
+| `AUTH_TRUSTED_HOST` | `localhost` | `dataspace.example.org`: added to the hosts whose agents may register themselves (next to claude.ai, claude.com, chatgpt.com, openai.com, localhost) |
+| `AUTH_JWKS_URL` | `http://auth:8080/auth/realms/dataspace/protocol/openid-connect/certs` | keep, unless the connector or catalog runs elsewhere (set-up A below) |
+| `AUTH_BIND` | `127.0.0.1` | keep; the reverse proxy forwards `/auth/` |
+
+Changing `AUTH_PUBLIC_URL`, `VIEWER_PUBLIC_URL` or `AUTH_TRUSTED_HOST` on a Keycloak that already has its database needs `make reset-auth` too (they are filled into the realm at import).
+
+`sources/seed.py` and the end-to-end test log in as the `seeder` client. Through `make` (`make -C ../sources register`, `e2e`, the root `make start`) that is automatic, because the Makefiles read `SEEDER_CLIENT_SECRET` (only that) from `dataspace/.env`. Running `python seed.py` by hand needs `SEEDER_CLIENT_SECRET` exported, and `AUTH_URL` (default `http://localhost:8080/auth`) if Keycloak is elsewhere.
+
 ### HTTPS and authentication
 
-**The connector has no authentication in this version.** Anyone who can reach it can query every source with your API keys and read the PictoAccess snapshot. Publish it only while you need it, for example during a public presentation, and stop it afterwards (`make down`, or close ports 80 and 443). A reverse proxy on the server adds HTTPS; see [Reverse proxy: Caddy or nginx](#reverse-proxy-caddy-or-nginx). The catalog has no authentication either; publish it read-only.
+**The connector needs a login.** An MCP client without a token gets `401` with a pointer to Keycloak; with one for the `dataspace-connector` audience and the `user` role it gets all five tools. So the server may stay online. Behind the login it still reads every source with your API keys and returns the PictoAccess snapshot and every hub passage to any account, so a published server loads `make -C ../sources public` and gives accounts only to people you trust.
 
-**The data space's own endpoints have no secret paths, tokens or passwords, on purpose** (decision of 2026-11-19): the server is online only during public presentations. A source's own API may still require a key or token; the connector adds it (see [API keys for sources](#api-keys-for-sources)).
+What still holds:
 
-**Production needs OAuth.** Web-hosted agents such as ChatGPT accept only OAuth for MCP connectors, so a password, bearer token or secret path is not an option for them. The MCP SDK the connector uses has a hook for this (`auth_server_provider` / `token_verifier` on `MCPServer`): either the connector acts as a small OAuth server, or it checks tokens from an external provider such as Keycloak. Not built in this version.
+- **The vochub's ingestion and the source proxies have no authentication.** Keep ports 8002 and 8102 to 8107 private.
+- **The catalog's read API is open** (search, DCAT export, `/datasets`); its writes (`POST`/`PUT`/`DELETE /datasets`) need an `admin` token. The proxy examples below still pass only `GET` and `HEAD` of the catalog.
+- **Keycloak down:** the catalog and the connector still start and open endpoints work; a catalog write answers 503, the connector answers 401.
+- A source's own API may still require a key or token; the connector adds it (see [API keys for sources](#api-keys-for-sources)).
+- Keycloak uses its built-in single-node database (`KC_DB: dev-file`); move to Postgres before real pilot use.
+
+A reverse proxy on the server adds HTTPS; see [Reverse proxy: Caddy or nginx](#reverse-proxy-caddy-or-nginx).
 
 ### Licence-restricted documents in a published hub
 
@@ -109,21 +149,37 @@ The reverse proxy runs on the server itself (not in Docker). It handles HTTPS an
 
 | Public path | Forwards to | Protection |
 | --- | --- | --- |
-| `/mcp` | `127.0.0.1:8800/mcp`, the connector | none (see above) |
+| `/mcp` and `/.well-known/oauth-protected-resource…` | `127.0.0.1:8800`, the connector | Keycloak login (OAuth); that metadata path tells clients where to log in |
+| `/auth/…` | `127.0.0.1:8080/auth/…`, Keycloak | its own login; the **prefix is kept** (Keycloak is configured for `/auth`) |
 | `/catalog/…` (optional) | `127.0.0.1:8001/…`, the catalog | read-only: only `GET` and `HEAD` pass |
-| `/viewer/…` (optional) | `127.0.0.1:8090/…`, the [viewer](../viewer/README.md) | read-only by design: it answers only `GET` and `HEAD`, on a fixed list of paths |
+| `/viewer/…` (optional) | `127.0.0.1:8090/…`, oauth2-proxy in front of the [viewer](../viewer/README.md) | Keycloak login; the viewer is read-only by design: it answers only `GET` and `HEAD`, on a fixed list of paths (and the replay of read-only tools) |
 | `/profile/…` (optional) | `127.0.0.1:8095/…`, the [profile context tool](../user-profile/context-tool/README.md) | `GET`, `HEAD`, and `POST /generate` only; it stores and logs nothing, so keep the proxy's access log off |
 | anything else | nothing | 404 |
 
-Replace `dataspace.example.org` with your host name. To publish the viewer, start it on the server with `make -C ../viewer up` (after `make up` here); it uses relative paths, so it works under `/viewer/` (the proxy strips the prefix) or at the root. The profile context tool is published the same way under `/profile/` (`make -C ../user-profile/context-tool up`); its sidebar then links to `/viewer/` by itself. The root `make start` starts both. If you publish the catalog, set `CATALOG_BASE_URL=https://dataspace.example.org/catalog` in `.env` and run `make up`; the DCAT export is then at `https://dataspace.example.org/catalog/catalog`.
+Replace `dataspace.example.org` with your host name. To publish the viewer, start it on the server with `make -C ../viewer up` (after `make up` here; set `VIEWER_PUBLIC_URL`, `VIEWER_COOKIE_SECURE=true` and the other [login settings](#keycloak-login) first); it uses relative paths, so it works under `/viewer/` (the proxy strips the prefix) or at the root. The profile context tool is published the same way under `/profile/` (`make -C ../user-profile/context-tool up`); its sidebar then links to `/viewer/` by itself. The root `make start` starts both. If you publish the catalog, set `CATALOG_BASE_URL=https://dataspace.example.org/catalog` in `.env` and run `make up`; the DCAT export is then at `https://dataspace.example.org/catalog/catalog`.
 
 **Caddy** (2.8 or later) fetches and renews the certificate itself. Put this in `/etc/caddy/Caddyfile`, then run `sudo systemctl reload caddy`:
 
 ```caddyfile
 dataspace.example.org {
-    # The connector (no authentication: publish only during presentations)
+    # The connector (OAuth: clients log in through Keycloak). The well-known path is where it tells them so.
     handle /mcp* {
         reverse_proxy 127.0.0.1:8800
+    }
+    handle /.well-known/oauth-protected-resource* {
+        reverse_proxy 127.0.0.1:8800
+    }
+
+    # Keycloak: keep the /auth prefix (handle, not handle_path), Keycloak is configured for it
+    handle /auth/* {
+        reverse_proxy 127.0.0.1:8080
+    }
+    # Not the admin console or the master realm: administer over the SSH tunnel (http://localhost:8080/auth/admin)
+    handle /auth/admin* {
+        respond 404
+    }
+    handle /auth/realms/master* {
+        respond 404
     }
 
     # Optional: the DCAT catalog, read-only
@@ -133,7 +189,7 @@ dataspace.example.org {
         reverse_proxy 127.0.0.1:8001
     }
 
-    # Optional: the viewer (read-only) under /viewer/
+    # Optional: the viewer under /viewer/ (port 8090 is oauth2-proxy: login first, then the read-only viewer)
     redir /viewer /viewer/ 308
     handle_path /viewer/* {
         reverse_proxy 127.0.0.1:8090
@@ -180,11 +236,26 @@ server {
     proxy_buffering off;
     proxy_read_timeout 300s;
 
-    # The connector (no authentication: publish only during presentations)
+    # The connector (OAuth: clients log in through Keycloak). The well-known path is where it tells them so.
     location /mcp {
         access_log off;   # no record of who asked what
         proxy_pass http://127.0.0.1:8800;
     }
+    location /.well-known/oauth-protected-resource {
+        proxy_pass http://127.0.0.1:8800;
+    }
+
+    # Keycloak: keep the /auth prefix (no URI after proxy_pass), Keycloak is configured for it
+    location /auth/ {
+        proxy_set_header Host $host;  # a proxy_set_header here replaces the ones inherited from the server block
+        proxy_set_header Connection "";
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Host $host;
+        proxy_pass http://127.0.0.1:8080;
+    }
+    # Not the admin console or the master realm: administer over the SSH tunnel (http://localhost:8080/auth/admin)
+    location /auth/admin { return 404; }
+    location /auth/realms/master { return 404; }
 
     # Optional: the DCAT catalog, read-only (other methods get 403)
     location /catalog/ {
@@ -192,7 +263,7 @@ server {
         proxy_pass http://127.0.0.1:8001/;
     }
 
-    # Optional: the viewer (read-only) under /viewer/
+    # Optional: the viewer under /viewer/ (port 8090 is oauth2-proxy: login first, then the read-only viewer)
     location = /viewer { return 301 /viewer/; }
     location /viewer/ {
         access_log off;   # search questions are in the query string
@@ -229,33 +300,34 @@ Use the public MCP address, for example in Claude Code:
 claude mcp add --transport http accessibility-dataspace https://dataspace.example.org/mcp
 ```
 
-In VS Code, put the same address as `"url"` in the server entry. For web-hosted agents, see the next section.
+The first call opens the browser for the Keycloak login (see [Connecting an agent](#connecting-an-agent)). In VS Code, put the same address as `"url"` in the server entry. For web-hosted agents, see the next section.
 
 ### Connecting ChatGPT or another web-hosted agent
 
-A web-hosted agent calls the connector from its own servers, so the whole stack runs on your server and only the connector is published, over HTTPS, without authentication. Keep it online only during presentations. ChatGPT accepts only OAuth or no authentication; see [HTTPS and authentication](#https-and-authentication) for what production would need.
+A web-hosted agent calls the connector from its own servers, so the whole stack runs on your server and the connector and Keycloak are published, over HTTPS. ChatGPT accepts only OAuth or no login at all; the connector uses OAuth through Keycloak ([Keycloak login](#keycloak-login)).
 
 1. **DNS:** point a name at the server's public IP, e.g. `dataspace.yourdomain.org` (certificates are not issued for a bare IP).
 2. **Ports:** open, and forward on the router if the server is behind NAT:
 
    | External port | Goes to | Why |
    | --- | --- | --- |
-   | 443/tcp | Caddy → `127.0.0.1:8800` | the agent connects over HTTPS only |
+   | 443/tcp | Caddy → `127.0.0.1:8800` (connector) and `127.0.0.1:8080` (Keycloak) | the agent connects and logs in over HTTPS only |
    | 80/tcp | Caddy | Let's Encrypt certificate issuance and renewal |
    | 22/tcp | SSH | administration |
 
    Nothing else: catalog, vochub and the proxies stay on `127.0.0.1` (keep the `*_BIND` defaults and leave `SOURCE_URL_MAP` empty).
-3. **Stack:** on the server, `make up` here and `make up public` in `../sources` (the connector is published, so no private sources or restricted documents); put the source API keys (`ACCESLIBRE_API_KEY`, `TOEVLA_API_TOKEN`) in this server's `.env`.
-4. **Reverse proxy:** use the Caddy or nginx configuration from [Reverse proxy: Caddy or nginx](#reverse-proxy-caddy-or-nginx). Every path other than `/mcp`, the optional `/catalog` and the optional viewer returns 404.
-5. **Check** from any machine: the first call returns 200 with the server's capabilities, the second 404.
+3. **Stack:** on the server, `make up` here and `make up public` in `../sources` (the connector is published, so no private sources or restricted documents); put the source API keys (`ACCESLIBRE_API_KEY`, `TOEVLA_API_TOKEN`) and the [login settings](#keycloak-login) (secrets, `AUTH_PUBLIC_URL=https://dataspace.yourdomain.org/auth`, `AUTH_PUBLIC_HOST`, `CONNECTOR_PUBLIC_URL`, `AUTH_TRUSTED_HOST`) in this server's `.env`. Load the sources with `make -C ../sources register` or `public`; they log in as the `seeder` client.
+4. **Reverse proxy:** use the Caddy or nginx configuration from [Reverse proxy: Caddy or nginx](#reverse-proxy-caddy-or-nginx). Every path other than `/mcp`, its `/.well-known/oauth-protected-resource` metadata, `/auth/`, the optional `/catalog` and the optional viewer returns 404.
+5. **Check** from any machine: the first call returns 401 (a token is required), the second 404, the third 200.
 
    ```bash
    curl -s -o /dev/null -w "%{http_code}\n" -X POST https://dataspace.yourdomain.org/mcp \
      -H 'content-type: application/json' -H 'accept: application/json, text/event-stream' \
      -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"check","version":"0"}}}'
    curl -s -o /dev/null -w "%{http_code}\n" https://dataspace.yourdomain.org/other
+   curl -s -o /dev/null -w "%{http_code}\n" https://dataspace.yourdomain.org/auth/realms/dataspace/.well-known/openid-configuration
    ```
-6. **ChatGPT:** add a custom connector (custom MCP connectors may require developer mode) with the URL `https://dataspace.yourdomain.org/mcp` and no authentication. The five tools of the connector should appear.
+6. **ChatGPT or Claude.ai:** add a custom connector (custom MCP connectors may require developer mode) with the URL `https://dataspace.yourdomain.org/mcp` and OAuth as the authentication (no client ID or secret: the client registers itself, which Keycloak's Trusted Hosts policy allows for claude.ai, claude.com, chatgpt.com and openai.com). It opens the Keycloak login; sign in as a preset or made-up account with the `user` role. The five tools of the connector should appear.
 
 To also publish the DCAT catalog read-only, keep the `/catalog` block in that configuration and set `CATALOG_BASE_URL=https://dataspace.yourdomain.org/catalog`.
 
@@ -306,6 +378,8 @@ The connector holds the source API keys and is what your agent talks to, so runn
 | `CATALOG_URL` | `http://catalog:8000` | where the connector finds the catalog |
 | `VOCHUB_URL` | `http://vochub:8000` | where it finds the vocabulary hub |
 | `SOURCE_URL_MAP` | empty | comma-separated `from=to` URL prefixes: registered source addresses that are not reachable from this connector, and where to reach them instead. Sources with public URLs (Acceslibre, the open data portals) need no entry |
+
+Set-up A with a login: the local connector verifies tokens against the server's Keycloak, so in the laptop's `dataspace/.env` set `AUTH_PUBLIC_URL=https://dataspace.example.org/auth` and `AUTH_JWKS_URL=https://dataspace.example.org/auth/realms/dataspace/protocol/openid-connect/certs` (the default `http://auth:8080/...` only exists in the server's Compose project), and `CONNECTOR_PUBLIC_URL=http://localhost:8800`. The laptop's `make up-connector` does not start Keycloak, but Compose still insists on the five required secrets (all but the cookie secret) in that `.env` (any value will do there), and the agent's browser login goes to the server's Keycloak; the server's `AUTH_TRUSTED_HOST` and the realm's `localhost` entry already allow the registration. Seeding through the tunnel needs the server's `SEEDER_CLIENT_SECRET` and `AUTH_URL=https://dataspace.example.org/auth`.
 
 Instead of SSH tunnels you can publish the catalog, vochub and proxies over HTTPS behind a reverse proxy with authentication (see [Running on a remote server](#running-on-a-remote-server)) and map to those addresses. Do not publish the vocabulary hub or the PictoAccess proxy without authentication. Without a variable set, `make up-connector` falls back to the defaults, which only work next to a local catalog and vochub.
 
@@ -403,11 +477,13 @@ Supported: PDF (with page numbers; the PDF's table of contents gives each page i
 
 Connect the external agent to the **`accessibility-dataspace` MCP connector**, at `http://localhost:8800/mcp` (Streamable HTTP). This single server exposes the vocabulary hub, catalog and registered source APIs. Source APIs and the catalog are REST APIs, not MCP servers; do not connect the agent to them directly.
 
-For Claude Code:
+The connector needs a login ([Keycloak login](#keycloak-login)). For Claude Code:
 
 ```bash
 claude mcp add --transport http accessibility-dataspace http://localhost:8800/mcp
 ```
+
+then start `claude`, run `/mcp`, choose the server and authenticate: the browser opens the Keycloak login (locally `user` with `PRESET_USER_PASSWORD`). Claude Code registers itself with Keycloak (dynamic client registration, allowed for `localhost`). On a server, Claude.ai and ChatGPT use `https://<host>/mcp` and the same login; see [Connecting ChatGPT or another web-hosted agent](#connecting-chatgpt-or-another-web-hosted-agent). Tokens last 5 minutes and clients refresh them.
 
 For VS Code, add this server in the workspace MCP configuration:
 
@@ -466,12 +542,13 @@ vochub/           extraction (PyMuPDF, trafilatura, markitdown), chunking, embed
 connector/        MCP server; openapi_calls.py holds validation and key injection; evidence.py builds the per-record
                   evidence from a registration's `records`; calls.py summarises the call log
 config/           credentials.yaml: the connector's per-dataset API keys (references to env vars only)
-docs/adr/         decisions (0001 sub-catalogs ... 0008 evidence per record)
+auth/             realm.json: the Keycloak realm (clients, roles, audiences, preset accounts, registration policy)
+docs/adr/         decisions (0001 sub-catalogs ... 0012 authentication with Keycloak)
 ```
 
 ## Limits of this version
 
-No authentication or usage policies between components; the connector trusts the catalog. No call budget per question yet. Catalog search matches words, not meaning; the vocabulary hub uses a small model without a reranker. Open work is listed in [../AGENTS.md](../AGENTS.md#open-work); the project plan keeps the full roadmap.
+The connector, the viewer and the catalog's writes need a Keycloak login ([ADR 0012](docs/adr/0012-authentication-keycloak.md)); the vochub, the source proxies and the catalog's reads do not. No usage policies; the connector trusts the catalog. No call budget per question yet. Catalog search matches words, not meaning; the vocabulary hub uses a small model without a reranker. Open work is listed in [../AGENTS.md](../AGENTS.md#open-work); the project plan keeps the full roadmap.
 
 ## Licence
 

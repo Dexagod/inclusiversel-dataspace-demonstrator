@@ -3,13 +3,20 @@
 import asyncio
 import json
 import os
+import sys
+from pathlib import Path
 
 import httpx
 from mcp import Client
+from mcp.client.streamable_http import create_mcp_http_client, streamable_http_client
+
+sys.path.insert(0, str(Path(__file__).parent.parent))
+from seeder_token import seeder_token  # noqa: E402
 
 CATALOG = os.environ.get("CATALOG", "http://localhost:8001")
 VOCHUB = os.environ.get("VOCHUB", "http://localhost:8002")
 MCP = os.environ.get("MCP", "http://localhost:8800/mcp")
+AUTH = os.environ.get("AUTH_URL", "http://localhost:8080/auth").rstrip("/")
 
 DOC = b"""# Picto Access levels
 
@@ -31,6 +38,29 @@ def payload(result):
     return json.loads(result.content[0].text)
 
 
+def check_anonymous_client_refused():
+    """A client registered anonymously (no account) must not get a token the connector accepts."""
+    reg = httpx.post(f"{AUTH}/realms/dataspace/clients-registrations/openid-connect",
+                     json={"client_name": "e2e-anonymous", "grant_types": ["client_credentials"]})
+    if reg.status_code != 201:
+        check(True, f"anonymous client_credentials registration refused ({reg.status_code})")
+        return
+    client = reg.json()
+    try:
+        tok = httpx.post(f"{AUTH}/realms/dataspace/protocol/openid-connect/token",
+                         data={"grant_type": "client_credentials", "client_id": client["client_id"],
+                               "client_secret": client.get("client_secret", "")})
+        status = tok.status_code
+        if tok.is_success:
+            status = httpx.post(MCP, json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+                                headers={"Accept": "application/json, text/event-stream",
+                                         "Authorization": f"Bearer {tok.json()['access_token']}"}).status_code
+        check(status in (400, 401, 403), f"connector refuses a token of an anonymously registered client ({status})")
+    finally:
+        httpx.delete(client["registration_client_uri"],
+                     headers={"Authorization": f"Bearer {client['registration_access_token']}"})
+
+
 async def main():
     ids = [d["id"] for d in httpx.get(f"{CATALOG}/datasets").json()]
     check({"iedereenoveral-food-and-drink", "iedereenoveral-toilets", "pictoaccess", "acceslibre"} <= set(ids), f"catalog lists the registered datasets ({ids})")
@@ -49,7 +79,14 @@ async def main():
     left = [d for d in httpx.get(f"{VOCHUB}/documents").json() if "e2e-test" in d["tags"]]
     check(not left, "the test document is removed from vochub again")
 
-    async with Client(MCP) as mcp:
+    denied = httpx.post(MCP, json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+                        headers={"Accept": "application/json, text/event-stream"})
+    check(denied.status_code == 401, f"connector refuses an MCP call without a token ({denied.status_code})")
+    check_anonymous_client_refused()
+
+    # The seeder token carries the connector audience; real MCP clients get theirs through the OAuth flow.
+    http = create_mcp_http_client(headers={"Authorization": f"Bearer {seeder_token()}"})
+    async with Client(streamable_http_client(MCP, http_client=http)) as mcp:
         tools = {t.name for t in (await mcp.list_tools()).tools}
         check(tools == {"vochub_search", "catalog_search", "catalog_get_dataset", "get_openapi",
                         "call_source_operation"}, f"connector lists the five tools")

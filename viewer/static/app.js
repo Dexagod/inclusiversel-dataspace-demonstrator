@@ -294,5 +294,6 @@ document.querySelectorAll('[data-question]').forEach(button => button.addEventLi
 $('close-dialog').addEventListener('click', () => $('dataset-dialog').close());
 $('dataset-dialog').addEventListener('close', () => { state.detailRequest++; });
 window.addEventListener('hashchange', navigate);
+api('api/me').then(me => { if (me.logout_url) $('logout').href = me.logout_url; if (me.user) { $('user-name').textContent = `Signed in as ${me.user}`; $('user-name').hidden = false; } }).catch(() => {});
 navigate(); renderMetrics(); initLogs();
 await Promise.allSettled([loadCatalog(), loadVocabulary()]);

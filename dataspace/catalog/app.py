@@ -13,10 +13,11 @@ from pathlib import Path
 
 import httpx
 import yaml
-from fastapi import FastAPI, HTTPException, Query, Request, Response
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from rdflib import URIRef
 from pydantic import AnyHttpUrl, BaseModel, Field, field_validator, model_validator
 
+from auth import require_admin
 from dcat import CATALOGS, FREQUENCIES, LANGUAGES, build_graph, extract_dataset
 
 DATA_DIR = Path(os.environ.get("DATA_DIR", "/data")) / "datasets"
@@ -235,21 +236,21 @@ def health():
     return {"status": "ok", "datasets": len(datasets)}
 
 
-@app.post("/datasets", status_code=201, operation_id="register_dataset", summary="Register a new dataset")
+@app.post("/datasets", status_code=201, dependencies=[Depends(require_admin)], operation_id="register_dataset", summary="Register a new dataset")
 async def create(reg: Registration):
     if reg.id in datasets:
         raise HTTPException(409, f"dataset {reg.id!r} exists; use PUT /datasets/{reg.id} to update it")
     return await register(reg)
 
 
-@app.put("/datasets/{dataset_id}", operation_id="upsert_dataset", summary="Create or replace a dataset registration")
+@app.put("/datasets/{dataset_id}", dependencies=[Depends(require_admin)], operation_id="upsert_dataset", summary="Create or replace a dataset registration")
 async def upsert(dataset_id: str, reg: Registration):
     if reg.id != dataset_id:
         raise HTTPException(422, "id in body must match the path")
     return await register(reg)
 
 
-@app.delete("/datasets/{dataset_id}", status_code=204, operation_id="delete_dataset", summary="Remove a dataset")
+@app.delete("/datasets/{dataset_id}", status_code=204, dependencies=[Depends(require_admin)], operation_id="delete_dataset", summary="Remove a dataset")
 def delete(dataset_id: str):
     if datasets.pop(dataset_id, None) is None:
         raise HTTPException(404, "dataset not found")

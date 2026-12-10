@@ -5,7 +5,8 @@
 MODE ?= $(shell cat .content-mode 2>/dev/null || echo public)
 # Mobility sub-catalogs (transport, parking) on or off; remembered in .mobility, MOBILITY=on|off overrides it.
 MOBILITY ?= $(shell cat .mobility 2>/dev/null || echo on)
-SEED := cd sources && MOBILITY=$(MOBILITY) uv run --python 3.12 --with httpx --with pyyaml python seed.py
+# Only the seeder's secret, not the whole .env: its CATALOG_URL/VOCHUB_URL may point at host.docker.internal.
+SEED = cd sources && SEEDER_CLIENT_SECRET="$$(sed -n 's/^SEEDER_CLIENT_SECRET=//p' ../dataspace/.env 2>/dev/null)" MOBILITY=$(MOBILITY) uv run --python 3.12 --with httpx --with pyyaml python seed.py
 
 .PHONY: help start start-public start-full public full mobility-on mobility-off restart stop update reset-knowledge reset-catalog reset \
         status calls logs test

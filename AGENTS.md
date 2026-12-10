@@ -1,6 +1,6 @@
 # Accessibility data space demonstrator: guide for coding agents
 
-A small, runnable data space for accessibility information. Publishers register their APIs in a DCAT catalog, a vocabulary hub holds domain knowledge, and an MCP connector lets a user agent find a source, read its OpenAPI and query it. Research demonstrator of the KNoWS team (Ghent University). No authentication between components in v1.
+A small, runnable data space for accessibility information. Publishers register their APIs in a DCAT catalog, a vocabulary hub holds domain knowledge, and an MCP connector lets a user agent find a source, read its OpenAPI and query it. Research demonstrator of the KNoWS team (Ghent University). The connector, the viewer and the catalog's writes need a Keycloak login ([ADR 0012](dataspace/docs/adr/0012-authentication-keycloak.md)); the vochub and the source proxies have none and stay private.
 
 This file is the working version of `Accessibility Data Space Demonstrator — Project Plan & Todo List.md` (Nov 12, 2026), updated with the work done since (status as of Nov 23, 2026). The plan keeps the full rationale, the source landscape and the risk table. Where the two disagree, this file wins.
 
@@ -34,10 +34,12 @@ dataspace/                  generic data space (CLAUDE.md -> AGENTS.md there)
   catalog/                  registration API, search, DCAT (rdflib), SPARQL, country sub-catalogs   :8001
   vochub/                   document ingestion, chunking, multilingual embeddings (fastembed), Qdrant :8002
   connector/                MCP server, five read-only tools and one skill (skill.py); openapi_calls.py validates and adds keys :8800/mcp
+  auth/realm.json           Keycloak realm `dataspace`: clients, roles, audiences, preset accounts (imported on first start only)  :8080/auth
   config/credentials.yaml   connector's API keys per dataset id (env var references only)
   docs/adr/                 decision records: 0001 sub-catalogs, 0002 sources outside, 0003 mobility catalogs and source DCAT,
                             0004 schemas in DCAT, 0005 documents as datasets, 0006 assessment, 0007 vocabulary hub,
-                            0008 evidence per record
+                            0008 evidence per record, 0009 lean answers, 0010 request identity and replay,
+                            0011 place search, 0012 authentication with Keycloak
 sources/                    everything source-specific
   docker-compose.yml        proxies; join the external network accessibility-dataspace_default
   seed.py                   `register`: PUT */registration.json to the catalog; `knowledge`: ingest domain-knowledge.yaml and PUT permanent-context.md
@@ -74,12 +76,14 @@ make -C sources public      # the same without private sources and licence-restr
 make -C sources register    # only: register all sources in the catalog over HTTP
 make -C sources knowledge   # only: ingest domain knowledge and the permanent context (needs internet)
 make -C dataspace check     # offline tests of catalog, connector, vochub + compose build
+make -C dataspace auth-check # fetch a seeder token, print issuer/audience/roles (never the token)
+make -C dataspace reset-auth # re-import auth/realm.json; deletes accounts made in the Keycloak console
 make -C dataspace calls     # summary of the connector's tool calls (needs CALL_LOG=1 in dataspace/.env)
 make -C sources test        # offline tests of the proxies
 make -C sources e2e         # end to end (live IedereenOveral call, needs internet)
 ```
 
-Agents connect to `http://localhost:8800/mcp` only. The proxies and the catalog are REST APIs, not MCP servers.
+Agents connect to `http://localhost:8800/mcp` only, and log in through the browser (Keycloak; preset accounts `admin` and `user`). Every compose command in `dataspace/` needs the secrets of `${VAR:?set in dataspace/.env}` (see `dataspace/README.md`, "Keycloak login"); `make -C sources` reads them from `../dataspace/.env` and logs in as the `seeder` client. The proxies and the catalog are REST APIs, not MCP servers.
 
 ### Running components separately
 
@@ -87,17 +91,17 @@ Agents connect to `http://localhost:8800/mcp` only. The proxies and the catalog 
 
 ### Deployment on a server
 
-The repository `README.md` compares the two set-ups (A: catalog, vochub and proxies on the server, connector local over SSH; B: everything on the server, connector open over HTTPS, online only during presentations) and gives the clone + `rsync` steps. Details in "Running on a remote server" in `dataspace/README.md`. In short:
+The repository `README.md` compares the two set-ups (A: catalog, vochub and proxies on the server, connector local over SSH; B: everything on the server, connector over HTTPS behind the Keycloak login) and gives the clone + `rsync` steps. Details in "Running on a remote server" in `dataspace/README.md`. In short:
 - **Getting it there:** `git clone`, then `rsync` the git-ignored `sources/pictoaccess/pictoaccess_dump/places/` (33 MB; the images are not used). Update with `git pull`, `make -C dataspace up`, `make -C sources up public` (set-up B) or `up full`.
 - **Restarts:** every service has `restart: unless-stopped`; state lives on volumes (`catalog-data`, `vochub-vectors`, `be-transit-cache`).
 - **Ports:** all published ports bind to `127.0.0.1` by default (`CONNECTOR_BIND`, `CATALOG_BIND`, `VOCHUB_BIND` in `dataspace/.env`; `SOURCES_BIND` in `sources/.env`). Only port 8800 (MCP) needs to reach agents; 8001 (catalog) only for publishing DCAT, and then read-only. 8002 and 8102 to 8107 stay private.
 - **Base URL:** `CATALOG_BASE_URL` in `dataspace/.env` is the public base of every URI in the DCAT export; each URI resolves (`/catalog`, `/catalogs/{id}`, `/datasets/{id}`, `/services/{id}`, `/themes/{slug}`).
-- **Security:** no component of the data space authenticates, on purpose (user decision 2026-11-19): the server is online only during public presentations. No secret paths, bearer tokens or basic auth on the data space's endpoints (a source's own API may still need a key or token, which the connector adds, e.g. ToeVla). Production needs OAuth, the only option ChatGPT accepts (MCP SDK hook `auth_server_provider` / `token_verifier`). Put HTTPS in front with a reverse proxy (Caddy and nginx configurations in "Reverse proxy: Caddy or nginx" in `dataspace/README.md`), or the connector exposes your API keys' quota and the PictoAccess snapshot to anyone.
+- **Security** ([ADR 0012](dataspace/docs/adr/0012-authentication-keycloak.md); replaces the 2026-11-19 "no authentication" decision): Keycloak (`auth`, realm `dataspace`) is in the Compose project. The connector verifies Keycloak tokens (audience `dataspace-connector`, role `user`); catalog writes need audience `dataspace-catalog` and role `admin`; the viewer sits behind oauth2-proxy. Catalog reads, `/health`, the vochub and the source proxies have no authentication, so keep the vochub (8002), the proxies (8102 to 8107) and the catalog's write port private. There is no switch that turns auth off. Secrets only in `dataspace/.env`; never read it. Caddy/nginx must forward `/mcp`, `/.well-known/oauth-protected-resource`, `/auth/` (prefix kept) and `/viewer/`; configurations in `dataspace/README.md`. A source's own key (ToeVla) is still added by the connector. Keycloak uses an H2 file database (`KC_DB: dev-file`): Postgres before real pilot use.
 - **Registrations** keep Docker-internal proxy URLs (`http://src-…:8000/`); that is correct on a server too. The viewer and the DCAT export show them, and they do not open from a browser, by design: the connector is the only way in, so every call is validated and gets its key in one place.
 - **A source on the same server** under a public name (ToeVla) is unreachable from the containers without hairpin NAT; registering fails with an empty `422`. Fix with a server-only `docker-compose.override.yml` (`extra_hosts`), described in "Sources on the same server" in `dataspace/README.md`. `SOURCE_URL_MAP` does not help: the catalog does not read it.
-- **Viewer:** published under `/viewer/` (relative paths; the reverse proxy strips the prefix).
+- **Viewer:** published under `/viewer/` (relative paths; the reverse proxy strips the prefix); port 8090 is oauth2-proxy, so a login comes first. Needs `VIEWER_PUBLIC_URL`, `VIEWER_COOKIE_SECURE=true` and `AUTH_PUBLIC_HOST` on a server.
 - **Vochub after an update:** a change to chunking or search needs `make -C sources knowledge` again (collection `passages`, [ADR 0007](dataspace/docs/adr/0007-vocabulary-hub-context-summaries-hybrid-search.md)).
-- **ChatGPT and other web-hosted agents** reach the connector at `https://<host>/mcp` through Caddy or nginx (only ports 443 and 80 open) without authentication. Steps in "Connecting ChatGPT or another web-hosted agent" in `dataspace/README.md`.
+- **ChatGPT and other web-hosted agents** reach the connector at `https://<host>/mcp` through Caddy or nginx (only ports 443 and 80 open); they log in through Keycloak (OAuth, dynamic client registration). Steps in "Connecting ChatGPT or another web-hosted agent" in `dataspace/README.md`.
 
 ## Current state
 
@@ -278,6 +282,7 @@ make -C viewer check        # offline fictional fixtures; Python and Node.js 18+
   ingestion dates from document metadata. This is RAG retrieval, not generated
   answers or live place searches. Missing metadata stays unknown. Inclusion of a
   provider's knowledge document does not imply its place API is connected.
+- **Login:** `make -C viewer up` starts oauth2-proxy in front of the viewer (Keycloak client `viewer`) and replays with the user's token. `make -C viewer run` has no login, so the connector refuses its replays (401).
 - **Connections:** the viewer's allowlisted GET/HEAD proxy uses `CATALOG_URL`
   (default `http://localhost:8001`) and `VOCHUB_URL` (default
   `http://localhost:8002`). This administrative viewing interface reads the REST
