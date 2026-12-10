@@ -44,7 +44,7 @@ services:
       - --oidc-jwks-url=http://auth:8080/auth/realms/dataspace/protocol/openid-connect/certs
       - --redirect-url=${VIEWER_PUBLIC_URL:-http://localhost:8090}/oauth2/callback
       - --skip-provider-button  # straight to the Keycloak login, no intermediate page
-      - --skip-auth-route=^/health$
+      - --skip-auth-route=^(/viewer)?/health$  # matched against X-Forwarded-Uri when the proxy sends it
     networks:
       - dataspace
     read_only: true

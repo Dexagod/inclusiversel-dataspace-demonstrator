@@ -192,7 +192,10 @@ dataspace.example.org {
     # Optional: the viewer under /viewer/ (port 8090 is oauth2-proxy: login first, then the read-only viewer)
     redir /viewer /viewer/ 308
     handle_path /viewer/* {
-        reverse_proxy 127.0.0.1:8090
+        # The full path, so oauth2-proxy sends you back to /viewer/… after login, not to /
+        reverse_proxy 127.0.0.1:8090 {
+            header_up X-Forwarded-Uri {http.request.orig_uri}
+        }
     }
 
     # Optional: the profile context tool under /profile/ (POST only for /generate)
@@ -268,6 +271,7 @@ server {
     location /viewer/ {
         access_log off;   # search questions are in the query string
         proxy_pass http://127.0.0.1:8090/;
+        proxy_set_header X-Forwarded-Uri $request_uri;  # back to /viewer/… after login, not to /
     }
 
     # Optional: the profile context tool under /profile/ (profiles are health data: no access log)
