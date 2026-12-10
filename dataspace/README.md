@@ -169,6 +169,15 @@ dataspace.example.org {
     handle /.well-known/oauth-protected-resource* {
         reverse_proxy 127.0.0.1:8800
     }
+    # Keycloak's server metadata where MCP clients also look: at the root and RFC 8414's path-inserted form
+    handle /.well-known/oauth-authorization-server* {
+        rewrite * /auth/realms/dataspace/.well-known/oauth-authorization-server
+        reverse_proxy 127.0.0.1:8080
+    }
+    handle /.well-known/openid-configuration* {
+        rewrite * /auth/realms/dataspace/.well-known/openid-configuration
+        reverse_proxy 127.0.0.1:8080
+    }
 
     # Keycloak: keep the /auth prefix (handle, not handle_path), Keycloak is configured for it
     handle /auth/* {
@@ -246,6 +255,15 @@ server {
     }
     location /.well-known/oauth-protected-resource {
         proxy_pass http://127.0.0.1:8800;
+    }
+    # Keycloak's server metadata where MCP clients also look: at the root and RFC 8414's path-inserted form
+    location /.well-known/oauth-authorization-server {
+        rewrite ^ /auth/realms/dataspace/.well-known/oauth-authorization-server break;  # also for the path-inserted form
+        proxy_pass http://127.0.0.1:8080;
+    }
+    location /.well-known/openid-configuration {
+        rewrite ^ /auth/realms/dataspace/.well-known/openid-configuration break;  # also for the path-inserted form
+        proxy_pass http://127.0.0.1:8080;
     }
 
     # Keycloak: keep the /auth prefix (no URI after proxy_pass), Keycloak is configured for it

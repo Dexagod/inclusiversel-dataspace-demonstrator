@@ -1,6 +1,7 @@
 """Bearer-token check for the connector: tokens come from Keycloak, signatures are checked against its JWKS."""
 
 import asyncio
+import logging
 import os
 
 import jwt
@@ -10,6 +11,7 @@ from starlette.responses import JSONResponse
 ISSUER = os.environ.get("AUTH_PUBLIC_URL", "http://localhost:8080/auth").rstrip("/") + "/realms/dataspace"
 JWKS_URL = os.environ.get("AUTH_JWKS_URL", "http://auth:8080/auth/realms/dataspace/protocol/openid-connect/certs")
 AUDIENCE = "dataspace-connector"
+log = logging.getLogger("connector.auth")
 
 # Constructing the client does not fetch, so the connector starts and /health answers while Keycloak is down.
 _jwks = jwt.PyJWKClient(JWKS_URL, cache_keys=True, lifespan=300, timeout=5)
@@ -43,11 +45,14 @@ class KeycloakVerifier:
     async def verify_token(self, token: str) -> AccessToken | None:
         try:
             claims = await asyncio.to_thread(verify, token, AUDIENCE)  # blocking JWKS fetch stays off the event loop
-        except Unavailable:
+        except Unavailable as e:
+            log.warning("token not checked, signing keys unavailable: %s", e)
             return None  # shortcut: the SDK has no 503 path for verifiers, so Keycloak down reads as 401; refine if clients loop
-        except jwt.PyJWTError:
+        except jwt.PyJWTError as e:
+            log.warning("token rejected: %s", e)  # the reason only, never the token
             return None
         if not _has_user_role(claims):
+            log.warning("token rejected: no user role (client %s)", claims.get("azp"))
             return None
         return AccessToken(token=token, client_id=claims.get("azp", ""), scopes=claims.get("scope", "").split(),
                            expires_at=claims["exp"], subject=claims.get("sub"), claims=claims)
