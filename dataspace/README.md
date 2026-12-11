@@ -91,7 +91,7 @@ Use the address from `sudo ss -ltnp '( sport = :443 )'`: `host-gateway` works wh
 
 The connector and the viewer need a login; the catalog needs an `admin` token for writes ([ADR 0012](docs/adr/0012-authentication-keycloak.md)). A Keycloak service (`auth`, port 8080, path `/auth`) runs in this Compose project, with realm `dataspace` from `auth/realm.json`.
 
-- **Accounts:** `admin` (roles `admin` and `user`) and `user` (role `user`), with the passwords from `PRESET_ADMIN_PASSWORD` and `PRESET_USER_PASSWORD`. Both can use the connector and the viewer. More accounts are made in the Keycloak admin console at `http://localhost:8080/auth/admin` (on a server through an SSH tunnel, `ssh -N -L 8080:127.0.0.1:8080 you@server`: the reverse proxy does not publish it; the console sends the browser to `AUTH_ADMIN_URL`, so tunnel to another local port only if you set that to match, e.g. `AUTH_ADMIN_URL=http://localhost:8081/auth` for `-L 8081:127.0.0.1:8080`; log in to the master realm as `admin` with `KC_ADMIN_PASSWORD`; that user is unrelated to the realm's preset `admin`). **Give each new account the `user` role** (Role mapping, Assign role); without it the connector refuses its tokens. New accounts need an e-mail address (Keycloak asks for one at the first login), not a verified one.
+- **Accounts:** `admin` (roles `admin` and `user`) and `user` (role `user`), with the passwords from `PRESET_ADMIN_PASSWORD` and `PRESET_USER_PASSWORD`. Both can use the connector and the viewer. More accounts are made in the Keycloak admin console at `AUTH_PUBLIC_URL` + `/admin` (locally `http://localhost:8080/auth/admin`, on a server `https://dataspace.yourdomain.org/auth/admin`; log in to the master realm as `admin` with `KC_ADMIN_PASSWORD`; that user is unrelated to the realm's preset `admin`). The console only works at that one address: it checks its login against the master realm at the public URL, so it cannot be reached through an SSH tunnel or another host name. **Give each new account the `user` role** (Role mapping, Assign role); without it the connector refuses its tokens. New accounts need an e-mail address (Keycloak asks for one at the first login), not a verified one.
 - **Import happens once.** `realm.json` is read only when Keycloak starts on an empty database. Changing it, or a preset password, needs `make reset-auth`, which drops Keycloak's volume and imports again. It **deletes accounts made by hand** and the dynamic client registrations (agents log in again).
 - **Scopes:** the connector's metadata lists `connector-audience`, `roles` and `profile`, and it accepts a token only when they are in its `scope` claim. A client that names its own scopes at registration (the MCP Inspector does) gets exactly those from Keycloak; without that list in the metadata its tokens lacked the audience (`token rejected: Token is missing the "aud" claim`).
 - **Sessions:** a login lasts 30 days without use and 90 days at most (`ssoSessionIdleTimeout`, `ssoSessionMaxLifespan` in `realm.json`), and survives restarts. With Keycloak's default of 30 minutes, ChatGPT lost its login after half an hour without use and had to be added again.
@@ -104,7 +104,6 @@ Set these in `dataspace/.env` (the viewer reads the same file; there is no separ
 | Variable | Local default | On a server (`https://dataspace.example.org`) |
 | --- | --- | --- |
 | `KC_ADMIN_PASSWORD` | **required** | a long random password; Keycloak console login |
-| `AUTH_ADMIN_URL` | `http://localhost:8080/auth` | where the browser is sent for the admin console: the local end of your SSH tunnel |
 | `SEEDER_CLIENT_SECRET` | **required** | random; used by `seed.py` and the end-to-end test |
 | `VIEWER_CLIENT_SECRET` | **required** | random; used by oauth2-proxy |
 | `OAUTH2_PROXY_COOKIE_SECRET` | **required** | **exactly 32 bytes:** `openssl rand -base64 32 \| head -c 32` |
@@ -154,7 +153,7 @@ The reverse proxy runs on the server itself (not in Docker). It handles HTTPS an
 | Public path | Forwards to | Protection |
 | --- | --- | --- |
 | `/mcp` and `/.well-known/oauth-protected-resource…` | `127.0.0.1:8800`, the connector | Keycloak login (OAuth); that metadata path tells clients where to log in |
-| `/auth/…` | `127.0.0.1:8080/auth/…`, Keycloak | its own login; the **prefix is kept** (Keycloak is configured for `/auth`). **Except** `/auth/admin…` and `/auth/realms/master…`: 404, or the Keycloak admin console is on the internet |
+| `/auth/…` | `127.0.0.1:8080/auth/…`, Keycloak | its own login and the admin console; the **prefix is kept** (Keycloak is configured for `/auth`). The admin console is then on the internet: protect it as in step 5 of [Connecting ChatGPT](#connecting-chatgpt-or-another-web-hosted-agent) |
 | `/.well-known/oauth-authorization-server…` and `/.well-known/openid-configuration…` | Keycloak's metadata of realm `dataspace` | public; MCP clients and checkers that look for it at the root (or RFC 8414's `/.well-known/oauth-authorization-server/auth/realms/dataspace`) find it there |
 | `/catalog/…` (optional) | `127.0.0.1:8001/…`, the catalog | read-only: only `GET` and `HEAD` pass |
 | `/viewer/…` (optional) | `127.0.0.1:8090/…`, oauth2-proxy in front of the [viewer](../viewer/README.md), with `X-Forwarded-Uri` set to the original path (otherwise the login returns to `/` instead of `/viewer/`) | Keycloak login; the viewer is read-only by design: it answers only `GET` and `HEAD`, on a fixed list of paths (and the replay of read-only tools) |
@@ -187,13 +186,6 @@ dataspace.example.org {
     # Keycloak: keep the /auth prefix (handle, not handle_path), Keycloak is configured for it
     handle /auth/* {
         reverse_proxy 127.0.0.1:8080
-    }
-    # Not the admin console or the master realm: administer over the SSH tunnel (http://localhost:8080/auth/admin)
-    handle /auth/admin* {
-        respond 404
-    }
-    handle /auth/realms/master* {
-        respond 404
     }
 
     # Optional: the DCAT catalog, read-only
@@ -279,9 +271,6 @@ server {
         proxy_set_header X-Forwarded-Host $host;
         proxy_pass http://127.0.0.1:8080;
     }
-    # Not the admin console or the master realm: administer over the SSH tunnel (http://localhost:8080/auth/admin)
-    location /auth/admin { return 404; }
-    location /auth/realms/master { return 404; }
 
     # Optional: the DCAT catalog, read-only (other methods get 403)
     location /catalog/ {
@@ -344,8 +333,10 @@ A web-hosted agent calls the connector from its own servers, so the whole stack 
 
    Nothing else: catalog, vochub and the proxies stay on `127.0.0.1` (keep the `*_BIND` defaults and leave `SOURCE_URL_MAP` empty).
 3. **Stack:** on the server, `make up` here and `make up public` in `../sources` (the connector is published, so no private sources or restricted documents); put the source API keys (`ACCESLIBRE_API_KEY`, `TOEVLA_API_TOKEN`) and the [login settings](#keycloak-login) (secrets, `AUTH_PUBLIC_URL=https://dataspace.yourdomain.org/auth`, `AUTH_PUBLIC_HOST`, `CONNECTOR_PUBLIC_URL`, `AUTH_TRUSTED_HOST`) in this server's `.env`. Load the sources with `make -C ../sources register` or `public`; they log in as the `seeder` client.
-4. **Reverse proxy:** use the Caddy or nginx configuration from [Reverse proxy: Caddy or nginx](#reverse-proxy-caddy-or-nginx), all of it: a missing block shows up only as a client that cannot log in. Every path other than `/mcp`, the `/.well-known/` metadata, `/auth/` (without its admin console and master realm), the optional `/catalog` and the optional viewer returns 404.
-5. **Check** from any machine: the first call returns 401 (a token is required), the second 404, the next three 200, the last two 404 (the admin console and the master realm stay closed).
+4. **Reverse proxy:** use the Caddy or nginx configuration from [Reverse proxy: Caddy or nginx](#reverse-proxy-caddy-or-nginx), all of it: a missing block shows up only as a client that cannot log in. Every path other than `/mcp`, the `/.well-known/` metadata, `/auth/` (Keycloak, its admin console included), the optional `/catalog` and the optional viewer returns 404.
+5. **Check** from any machine: the first call returns 401 (a token is required), the second 404, the next four 200 (the last is the Keycloak admin console).
+
+   Then protect the admin console, which is now on the internet, in that console (master realm, logged in as `admin`): **Realm settings → Security defenses → Brute force detection: Lockout**, and **Users → admin → Required user actions: Configure OTP** (at the next login, scan the code with an authenticator app). Keep the Keycloak image up to date.
 
    ```bash
    curl -s -o /dev/null -w "%{http_code}\n" -X POST https://dataspace.yourdomain.org/mcp \
@@ -355,8 +346,7 @@ A web-hosted agent calls the connector from its own servers, so the whole stack 
    curl -s -o /dev/null -w "%{http_code}\n" https://dataspace.yourdomain.org/auth/realms/dataspace/.well-known/openid-configuration
    curl -s -o /dev/null -w "%{http_code}\n" https://dataspace.yourdomain.org/.well-known/oauth-protected-resource/mcp
    curl -s -o /dev/null -w "%{http_code}\n" https://dataspace.yourdomain.org/.well-known/oauth-authorization-server
-   curl -s -o /dev/null -w "%{http_code}\n" https://dataspace.yourdomain.org/auth/admin/
-   curl -s -o /dev/null -w "%{http_code}\n" https://dataspace.yourdomain.org/auth/realms/master/
+   curl -s -o /dev/null -w "%{http_code}\n" https://dataspace.yourdomain.org/auth/admin/master/console/
    ```
 6. **ChatGPT or Claude.ai:** add a custom connector (custom MCP connectors may require developer mode) with the URL `https://dataspace.yourdomain.org/mcp` and OAuth as the authentication (no client ID or secret: the client registers itself, which Keycloak's Trusted Hosts policy allows for claude.ai, claude.com, chatgpt.com, openai.com, github.com (the MCP Inspector's homepage) and localhost). It opens the Keycloak login; sign in as a preset or made-up account with the `user` role. The five tools of the connector should appear.
 
