@@ -11,6 +11,7 @@ services:
       KC_HTTP_ENABLED: "true"  # TLS ends at the reverse proxy
       KC_HTTP_RELATIVE_PATH: /auth
       KC_HOSTNAME: ${AUTH_PUBLIC_URL:-http://localhost:8080/auth}  # the issuer in every token
+      KC_HOSTNAME_ADMIN: ${AUTH_ADMIN_URL:-http://localhost:8080/auth}  # admin console: over the SSH tunnel, never the public address
       KC_HOSTNAME_BACKCHANNEL_DYNAMIC: "true"  # catalog and connector reach it as http://auth:8080
       KC_PROXY_HEADERS: xforwarded
       KC_HEALTH_ENABLED: "true"
