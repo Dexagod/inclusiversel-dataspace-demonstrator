@@ -15,7 +15,7 @@ There is no switch that turns authentication off.
 - **Connector.** `MCPServer` gets a `token_verifier` (`connector/auth.py`) and `AuthSettings`, so it serves OAuth
   protected-resource metadata and answers 401 with a `WWW-Authenticate` challenge. A valid token needs the audience
   and the `user` role. MCP clients register themselves through Keycloak's anonymous dynamic client registration,
-  limited by a Trusted Hosts policy (claude.ai, claude.com, chatgpt.com, openai.com, localhost and
+  limited by a Trusted Hosts policy (claude.ai, claude.com, chatgpt.com, openai.com, github.com, localhost and
   `AUTH_TRUSTED_HOST`) and Max Clients (200, shared by every anonymous registrant: it can be used up, fine for a
   demo). Allowed Protocol Mapper Types (Keycloak's default list) and Allowed Client Scopes (realm defaults only) stop
   a registrant from adding a role or audience mapper. The realm's default role does not contain `user`, so a client

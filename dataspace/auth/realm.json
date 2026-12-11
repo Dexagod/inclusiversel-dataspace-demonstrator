@@ -400,6 +400,7 @@
             "claude.com",
             "chatgpt.com",
             "openai.com",
+            "github.com",
             "localhost",
             "127.0.0.1",
             "${AUTH_TRUSTED_HOST}"

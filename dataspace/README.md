@@ -110,7 +110,7 @@ Set these in `dataspace/.env` (the viewer reads the same file; there is no separ
 | `CONNECTOR_PUBLIC_URL` | `http://localhost:8800` | `https://dataspace.example.org`: the connector advertises `<this>/mcp` to clients |
 | `VIEWER_PUBLIC_URL` | `http://localhost:8090` | `https://dataspace.example.org/viewer`: login redirect target |
 | `VIEWER_COOKIE_SECURE` | `false` | `true` (the server is HTTPS) |
-| `AUTH_TRUSTED_HOST` | `localhost` | `dataspace.example.org`: added to the hosts whose agents may register themselves (next to claude.ai, claude.com, chatgpt.com, openai.com, localhost) |
+| `AUTH_TRUSTED_HOST` | `localhost` | `dataspace.example.org`: added to the hosts whose agents may register themselves (next to claude.ai, claude.com, chatgpt.com, openai.com, github.com, localhost, 127.0.0.1). The check covers every address a client registers, its homepage (`client_uri`) too: the MCP Inspector names github.com there |
 | `AUTH_JWKS_URL` | `http://auth:8080/auth/realms/dataspace/protocol/openid-connect/certs` | keep, unless the connector or catalog runs elsewhere (set-up A below) |
 | `AUTH_BIND` | `127.0.0.1` | keep; the reverse proxy forwards `/auth/` |
 
@@ -354,7 +354,7 @@ A web-hosted agent calls the connector from its own servers, so the whole stack 
    curl -s -o /dev/null -w "%{http_code}\n" https://dataspace.yourdomain.org/auth/admin/
    curl -s -o /dev/null -w "%{http_code}\n" https://dataspace.yourdomain.org/auth/realms/master/
    ```
-6. **ChatGPT or Claude.ai:** add a custom connector (custom MCP connectors may require developer mode) with the URL `https://dataspace.yourdomain.org/mcp` and OAuth as the authentication (no client ID or secret: the client registers itself, which Keycloak's Trusted Hosts policy allows for claude.ai, claude.com, chatgpt.com and openai.com). It opens the Keycloak login; sign in as a preset or made-up account with the `user` role. The five tools of the connector should appear.
+6. **ChatGPT or Claude.ai:** add a custom connector (custom MCP connectors may require developer mode) with the URL `https://dataspace.yourdomain.org/mcp` and OAuth as the authentication (no client ID or secret: the client registers itself, which Keycloak's Trusted Hosts policy allows for claude.ai, claude.com, chatgpt.com, openai.com, github.com (the MCP Inspector's homepage) and localhost). It opens the Keycloak login; sign in as a preset or made-up account with the `user` role. The five tools of the connector should appear.
 
    **If the agent says it could not confirm the connection** after a successful login (ChatGPT: "We konden de verbinding niet bevestigen" / "We couldn't confirm the connection"), the failure is after the login. Look in both logs; neither prints tokens or secrets:
 
