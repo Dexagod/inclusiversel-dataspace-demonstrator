@@ -337,7 +337,10 @@
         "connector-audience",
         "catalog-audience",
         "groups"
-      ]
+      ],
+      "attributes": {
+        "access.token.lifespan": "3600"
+      }
     }
   ],
   "users": [
@@ -489,5 +492,7 @@
         "offline_access"
       ]
     }
-  ]
+  ],
+  "ssoSessionIdleTimeout": 2592000,
+  "ssoSessionMaxLifespan": 7776000
 }

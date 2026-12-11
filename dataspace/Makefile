@@ -1,7 +1,7 @@
 PY := uv run --python 3.12
 COMPONENTS := catalog connector vochub
 
-.PHONY: auth-check reset-auth calls up up-catalog up-vochub up-connector down check test logs clean
+.PHONY: auth-check mcp-token reset-auth calls up up-catalog up-vochub up-connector down check test logs clean
 
 up:            ## start the stack
 	@test -f .env || cp .env.example .env
@@ -45,6 +45,12 @@ auth-check:    ## fetch a seeder token and print its main claims (never the toke
 	  http://localhost:8080/auth/realms/dataspace/protocol/openid-connect/token | python3 -c "import sys,json,base64; \
 	t=json.load(sys.stdin)['access_token'].split('.')[1]; c=json.loads(base64.urlsafe_b64decode(t+'='*(-len(t)%4))); \
 	print({k: c.get(k) for k in ('iss','aud','azp')}, c['realm_access']['roles'])"
+
+mcp-token:     ## print a 1-hour Bearer token for the connector, to paste into the MCP Inspector (Authentication, Bearer token)
+	@set -a; . ./.env; set +a; \
+	curl -sf -d grant_type=client_credentials -d client_id=seeder -d client_secret="$$SEEDER_CLIENT_SECRET" \
+	  $${AUTH_URL:-http://localhost:8080/auth}/realms/dataspace/protocol/openid-connect/token \
+	  | python3 -c "import sys,json; print(json.load(sys.stdin)['access_token'])"
 
 clean:         ## stop and delete all volumes (catalog registrations and vectors)
 	docker compose down -v
