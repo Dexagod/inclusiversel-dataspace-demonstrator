@@ -11,6 +11,10 @@ from starlette.responses import JSONResponse
 ISSUER = os.environ.get("AUTH_PUBLIC_URL", "http://localhost:8080/auth").rstrip("/") + "/realms/dataspace"
 JWKS_URL = os.environ.get("AUTH_JWKS_URL", "http://auth:8080/auth/realms/dataspace/protocol/openid-connect/certs")
 AUDIENCE = "dataspace-connector"
+# Advertised as scopes_supported, so a client that names its own scopes at registration still asks for these;
+# a Keycloak client holds only the scopes it registered with (an empty list gives a token without audience or roles).
+# The SDK also requires them in the token's scope claim, which realm.json fills for all three.
+SCOPES = ["connector-audience", "roles", "profile"]
 log = logging.getLogger("connector.auth")
 
 # Constructing the client does not fetch, so the connector starts and /health answers while Keycloak is down.

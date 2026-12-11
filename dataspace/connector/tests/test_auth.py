@@ -119,3 +119,14 @@ def test_real_jwks_garbage_or_unknown_kid_401(client, monkeypatch, body):
         assert client.post("/demo/replay", json={}, headers={"Authorization": f"Bearer {token()}"}).status_code == 401
     finally:
         srv.shutdown()
+
+
+def test_metadata_lists_the_scopes_clients_must_request(client):
+    r = client.get("/.well-known/oauth-protected-resource/mcp")
+    assert r.status_code == 200 and r.json()["scopes_supported"] == ["connector-audience", "roles", "profile"]
+
+
+def test_token_without_the_scopes_refused(client):
+    # a client registered with its own scope list but not ours: Keycloak leaves them out of the token
+    r = post(client, INIT, token(scope="openid profile"))
+    assert r.status_code == 403 and "insufficient_scope" in r.headers["www-authenticate"]

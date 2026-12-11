@@ -9,9 +9,10 @@ import auth
 KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
 
 
-def token(roles=("user",), aud="dataspace-connector", iss=auth.ISSUER, exp_in=300):
+def token(roles=("user",), aud="dataspace-connector", iss=auth.ISSUER, exp_in=300,
+          scope="openid profile connector-audience roles"):
     claims = {"iss": iss, "aud": [aud], "exp": int(time.time()) + exp_in, "realm_access": {"roles": list(roles)},
-              "sub": "sub-123", "preferred_username": "alice", "azp": "client-1", "scope": "openid profile"}
+              "sub": "sub-123", "preferred_username": "alice", "azp": "client-1", "scope": scope}
     return jwt.encode(claims, KEY, algorithm="RS256")
 
 

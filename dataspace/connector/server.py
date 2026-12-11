@@ -44,7 +44,8 @@ async def _skill_md() -> str:
 mcp = MCPServer("accessibility-dataspace", version="0.1.0", middleware=[capture_requester],
                 token_verifier=auth.KeycloakVerifier(),
                 auth=AuthSettings(issuer_url=auth.ISSUER, resource_server_url=CONNECTOR_PUBLIC_URL + "/mcp",
-                                  validate_token_resource=False),  # the verifier checks the audience itself
+                                  validate_token_resource=False,  # the verifier checks the audience itself
+                                  required_scopes=auth.SCOPES),
                 extensions=[skill.Skills(lambda: _skill_md())],
                 instructions="Read-only access to an accessibility data space. Workflow: vochub_search, "
                              "catalog_search, get_openapi, call_source_operation. The rules for answering are the skill "
