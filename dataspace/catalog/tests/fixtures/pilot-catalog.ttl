@@ -1,0 +1,70 @@
+# A fictional pilot's DCAT catalog (Pilot Testville). Every mapped field appears on "lifts".
+@prefix dcat: <http://www.w3.org/ns/dcat#> .
+@prefix dct:  <http://purl.org/dc/terms/> .
+@prefix foaf: <http://xmlns.com/foaf/0.1/> .
+@prefix vcard: <http://www.w3.org/2006/vcard/ns#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix rdf:  <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix ex:   <https://data.testville.example/> .
+
+ex:catalog a dcat:Catalog ;
+  dct:title "Testville open data"@en ;
+  dcat:dataset ex:lifts, ex:toilets, ex:report, ex:parking ;
+  dcat:service ex:lifts-api, ex:lifts-api-v2, ex:parking-api .
+
+ex:lifts a dcat:Dataset ;
+  dct:identifier "Lift Status!" ;
+  dct:title "Liftstatus"@nl, "Lift status"@en ;
+  dct:description "Live status of public lifts in Testville."@en ;
+  dct:publisher [ a foaf:Agent ; foaf:name "City of Testville" ; foaf:homepage <https://testville.example/> ] ;
+  dct:license <https://creativecommons.org/licenses/by/4.0/> ;
+  dcat:keyword "lift", "elevator" ;
+  dcat:theme <http://publications.europa.eu/resource/authority/data-theme/TRAN> ;
+  dct:language <http://publications.europa.eu/resource/authority/language/NLD>,
+               <http://publications.europa.eu/resource/authority/language/ENG> ;
+  dct:spatial [ a dct:Location ; rdfs:label "Testville" ] ;
+  dct:accrualPeriodicity <http://publications.europa.eu/resource/authority/frequency/WEEKLY> ;
+  dcat:landingPage <https://testville.example/lifts> ;
+  dcat:contactPoint [ a vcard:Kind ; vcard:hasEmail <mailto:data@testville.example> ] ;
+  dct:conformsTo <https://example.org/lift-schema> ;
+  <urn:accessibility-dataspace:provisional:operations> "[\"getLifts\"]"^^rdf:JSON ;
+  <urn:accessibility-dataspace:provisional:assessment> "{\"methods\": [\"official\"], \"note\": \"Reported by the operator.\"}"^^rdf:JSON ;
+  <urn:accessibility-dataspace:provisional:records> "{\"at\": [\"lifts\"], \"name\": [\"name\"]}"^^rdf:JSON .
+<https://example.org/lift-schema> dct:title "Lift schema" .
+
+# Served by two services: still one candidate.
+ex:lifts-api a dcat:DataService ;
+  dcat:endpointURL <https://api.testville.example/lifts/> ;
+  dcat:endpointDescription <https://api.testville.example/lifts/openapi.json> ;
+  dct:accessRights "Free, no key needed." ;
+  dcat:servesDataset ex:lifts .
+ex:lifts-api-v2 a dcat:DataService ;
+  dcat:endpointURL <https://api.testville.example/v2/lifts/> ;
+  dcat:endpointDescription <https://api.testville.example/v2/lifts/openapi.json> ;
+  dcat:servesDataset ex:lifts .
+
+# No licence; reached through a distribution's accessService, whose service has no description.
+ex:toilets a dcat:Dataset ;
+  dct:title "Public toilets" ;
+  dct:description "Accessible public toilets." ;
+  dct:publisher [ foaf:name "City of Testville" ] ;
+  dcat:distribution [ a dcat:Distribution ; dcat:accessService ex:toilets-api ] .
+ex:toilets-api a dcat:DataService ; dcat:endpointURL <https://api.testville.example/toilets/> .
+
+# A file only, no data service.
+ex:report a dcat:Dataset ;
+  dct:title "Accessibility report 2026" ;
+  dct:description "A PDF." ;
+  dct:publisher [ foaf:name "City of Testville" ] ;
+  dcat:distribution [ a dcat:Distribution ; dcat:downloadURL <https://testville.example/report.pdf> ] .
+
+# No dct:identifier: slug from the URI; rights statement instead of a licence.
+ex:parking a dcat:Dataset ;
+  dct:title "Disabled parking" ;
+  dct:description "Reserved parking spaces." ;
+  dct:publisher [ foaf:name "City of Testville" ] ;
+  dct:rights [ a dct:RightsStatement ; rdfs:label "Reuse allowed with attribution" ] .
+ex:parking-api a dcat:DataService ;
+  dcat:endpointURL <https://api.testville.example/parking/> ;
+  dcat:endpointDescription <https://api.testville.example/parking/openapi.json> ;
+  dcat:servesDataset ex:parking .
