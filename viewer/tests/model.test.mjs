@@ -36,3 +36,25 @@ test('RAG filters round-trip multilingual questions and special characters exact
   assert.equal(searchParams('Question', 3, '', '').has('language'), false);
   assert.throws(() => searchParams(' ', 5));
 });
+
+import {everyLabel, isAdmin, syncLabel} from '../static/model.mjs';
+
+test('only the admin role manages external catalogs', () => {
+  assert.equal(isAdmin({roles: ['user', 'admin']}), true);
+  assert.equal(isAdmin({roles: ['user']}), false);
+  assert.equal(isAdmin({}), false);
+  assert.equal(isAdmin(null), false);
+});
+
+test('sync status reads as text, not colour', () => {
+  assert.equal(syncLabel({status: 'ok', datasets: ['a', 'b'], skipped: [{}]}), 'ok · 2 datasets · 1 skipped');
+  assert.equal(syncLabel({status: 'ok', datasets: ['a'], skipped: []}), 'ok · 1 dataset');
+  assert.equal(syncLabel({status: 'failed', error: 'HTTP 404', datasets: ['a'], skipped: []}), 'failed: HTTP 404 · 1 dataset kept');
+  assert.equal(syncLabel({status: 'never synced', datasets: [], skipped: []}), 'never synced');
+});
+
+test('intervals in words', () => {
+  assert.equal(everyLabel(1440), '24 h');
+  assert.equal(everyLabel(90), '90 min');
+  assert.equal(everyLabel(120), '2 h');
+});

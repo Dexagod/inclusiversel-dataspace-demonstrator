@@ -4,6 +4,9 @@ import asyncio
 import json
 import os
 import sys
+import threading
+from functools import partial
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import httpx
@@ -59,6 +62,46 @@ def check_anonymous_client_refused():
     finally:
         httpx.delete(client["registration_client_uri"],
                      headers={"Authorization": f"Bearer {client['registration_access_token']}"})
+
+
+FIXTURES = Path(__file__).parent / "fixtures"
+ALLOWED_HINT = ("set MIRROR_ALLOWED_HOSTS=host.docker.internal,catalog in dataspace/.env and recreate the catalog "
+                "and connector (docker compose up -d catalog connector): the test pilot is served from this machine")
+
+
+async def check_external_catalog(mcp):
+    """Mirror a fixture pilot catalog served from this machine, call its dataset through the connector, remove it."""
+    handler = partial(SimpleHTTPRequestHandler, directory=str(FIXTURES))
+    handler.log_message = lambda *a: None
+    server = ThreadingHTTPServer(("0.0.0.0", 0), handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    admin = {"Authorization": f"Bearer {seeder_token()}"}
+    url = f"http://host.docker.internal:{server.server_port}/e2e-pilot.ttl"
+    try:
+        httpx.delete(f"{CATALOG}/external-catalogs/e2e-pilot", headers=admin)  # left over from an aborted run
+        r = httpx.post(f"{CATALOG}/external-catalogs", headers=admin,
+                       json={"id": "e2e-pilot", "title": "E2E test pilot", "url": url})
+        if r.status_code != 201 and "public" in r.text:
+            check(False, ALLOWED_HINT)
+        check(r.status_code == 201, f"external catalog added ({r.status_code}{' ' + r.text[:200] if r.status_code != 201 else ''})")
+        rec = httpx.post(f"{CATALOG}/external-catalogs/e2e-pilot/sync", headers=admin, timeout=120).json()
+        reasons = " ".join([rec.get("error") or ""] + [s["reason"] for s in rec.get("skipped", [])])
+        if rec["status"] != "ok" and "public" in reasons:
+            check(False, ALLOWED_HINT)
+        check(rec["status"] == "ok" and rec["datasets"] == ["e2e-pilot--directory"],
+              f"external catalog mirrored{' (' + reasons + ')' if reasons.strip() else ''}")
+        hits = payload(await mcp.call_tool("catalog_search", {"query": "E2E pilot directory"}))["results"]
+        check(any(h["id"] == "e2e-pilot--directory" and not h["credentials_configured"] for h in hits),
+              "catalog_search finds the mirrored dataset, without credentials")
+        res = payload(await mcp.call_tool("call_source_operation", {
+            "dataset_id": "e2e-pilot--directory", "operation_id": "search_datasets", "params": {"q": "pictoaccess"}}))
+        check(res["provenance"]["status"] == 200 and any(d["id"] == "pictoaccess" for d in res["data"]),
+              "call_source_operation calls the mirrored dataset's API")
+    finally:
+        httpx.delete(f"{CATALOG}/external-catalogs/e2e-pilot", headers=admin)
+        server.shutdown()
+    check(httpx.get(f"{CATALOG}/datasets/e2e-pilot--directory").status_code == 404,
+          "removing the external catalog removes its mirrored dataset")
 
 
 async def main():
@@ -126,6 +169,7 @@ async def main():
             "params": {"place_id": places[0]["id"]}}))
         check(res["data"].get("accessibility") is not None and not res.get("truncated"),
               f"IedereenOveral place detail fits untruncated ({len(json.dumps(res))} chars)")
+        await check_external_catalog(mcp)
     print("e2e passed")
 
 

@@ -1,0 +1,17 @@
+# Fictional pilot catalog for make e2e: one dataset whose data service is the catalog's own read API,
+# so the mirrored dataset can really be called through the connector.
+@prefix dcat: <http://www.w3.org/ns/dcat#> .
+@prefix dct:  <http://purl.org/dc/terms/> .
+@prefix foaf: <http://xmlns.com/foaf/0.1/> .
+
+<https://e2e-pilot.example/datasets/directory> a dcat:Dataset ;
+  dct:identifier "directory" ;
+  dct:title "E2E pilot directory"@en ;
+  dct:description "Fictional test dataset: the data space's own dataset directory, mirrored for make e2e."@en ;
+  dct:publisher [ a foaf:Agent ; foaf:name "E2E test pilot" ] ;
+  dct:license <https://creativecommons.org/publicdomain/zero/1.0/> .
+
+<https://e2e-pilot.example/services/directory> a dcat:DataService ;
+  dcat:endpointURL <http://catalog:8000> ;
+  dcat:endpointDescription <http://catalog:8000/openapi.json> ;
+  dcat:servesDataset <https://e2e-pilot.example/datasets/directory> .

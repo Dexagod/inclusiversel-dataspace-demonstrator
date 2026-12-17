@@ -44,7 +44,7 @@ auth-check:    ## fetch a seeder token and print its main claims (never the toke
 	curl -s -d grant_type=client_credentials -d client_id=seeder -d client_secret="$$SEEDER_CLIENT_SECRET" \
 	  http://localhost:8080/auth/realms/dataspace/protocol/openid-connect/token | python3 -c "import sys,json,base64; \
 	t=json.load(sys.stdin)['access_token'].split('.')[1]; c=json.loads(base64.urlsafe_b64decode(t+'='*(-len(t)%4))); \
-	print({k: c.get(k) for k in ('iss','aud','azp')}, c['realm_access']['roles'])"
+	print({k: c.get(k) for k in ('iss','aud','azp','scope')}, c['realm_access']['roles'])"
 
 mcp-token:     ## print a 1-hour Bearer token for the connector, to paste into the MCP Inspector (Authentication, Bearer token)
 	@set -a; . ./.env; set +a; \

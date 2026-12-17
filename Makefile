@@ -47,7 +47,7 @@ mobility-off:    ## remove the datasets of the mobility sub-catalogs from the ca
 restart:         ## restart every container; registrations, documents and caches stay
 	cd dataspace && docker compose restart
 	cd sources && docker compose restart
-	cd viewer && docker compose restart
+	cd viewer && docker compose --env-file ../dataspace/.env restart
 	cd user-profile/context-tool && docker compose restart
 
 stop:            ## stop everything (data stays on the volumes; start brings it back)

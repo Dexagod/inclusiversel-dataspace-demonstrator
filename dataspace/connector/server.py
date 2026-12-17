@@ -20,7 +20,7 @@ import auth
 from evidence import records
 from request_identity import capture_requester, http_identity, requester
 import skill
-from openapi_calls import (CallError, build_request, compact, condense, load_credentials, parse_url_map, reachable,
+from openapi_calls import (CallError, build_request, check_public, compact, condense, load_credentials, parse_url_map, reachable,
                            shrink)
 
 CATALOG = os.environ.get("CATALOG_URL", "http://localhost:8001").rstrip("/")
@@ -80,8 +80,15 @@ async def _dataset(dataset_id: str) -> dict:
 _specs: dict[str, tuple[float, dict]] = {}
 
 
+def _credential(dataset: dict) -> dict | None:
+    """The configured key for a dataset; never for a mirrored one, whose id and endpoint a pilot controls (ADR 0013)."""
+    return None if dataset.get("mirror") else load_credentials(CREDENTIALS_FILE).get(dataset["id"])
+
+
 async def _spec(dataset: dict) -> dict:
-    url = reachable(dataset["openapi_url"], SOURCE_URL_MAP)
+    # Mirrored: the catalog's copy, validated at the last sync, instead of the pilot's live document.
+    url = (f"{CATALOG}/services/{dataset['id']}/openapi.json" if dataset.get("mirror")
+           else reachable(dataset["openapi_url"], SOURCE_URL_MAP))
     if url in _specs and time.monotonic() - _specs[url][0] < SPEC_TTL:
         return _specs[url][1]
     async with httpx.AsyncClient(timeout=TIMEOUT, follow_redirects=True) as c:
@@ -219,7 +226,8 @@ async def catalog_search(query: str = "", theme: str | None = None, spatial: str
     hits.sort(key=_trust_rank)  # stable: keeps the catalog's order within one level
     creds = load_credentials(CREDENTIALS_FILE)
     return {"results": [{**{k: v for k, v in h.items() if k not in ("endpoint_url", "openapi_url")},
-                         "description": _short(h["description"]), "credentials_configured": h["id"] in creds}
+                         "description": _short(h["description"]),
+                         "credentials_configured": h["id"] in creds and not h.get("mirror")}
                         for h in hits]}
 
 
@@ -243,7 +251,7 @@ async def get_openapi(dataset_id: str, full: bool = False) -> dict:
     if full:
         return spec
     return {"dataset_description": dataset["description"],
-            **condense(spec, dataset_id in load_credentials(CREDENTIALS_FILE), dataset.get("operations"))}
+            **condense(spec, _credential(dataset) is not None, dataset.get("operations"))}
 
 
 @mcp.tool()
@@ -265,10 +273,18 @@ async def call_source_operation(dataset_id: str, operation_id: str, params: dict
     Only one self-declared or crowd-sourced source: say so, and check the venue's own page and the label's
     verification page on the web."""
     dataset = await _dataset(dataset_id)
-    cred = load_credentials(CREDENTIALS_FILE).get(dataset_id)
+    cred = _credential(dataset)
     secret = cred["api_key"] if cred else None
+    if dataset.get("mirror"):
+        try:
+            # shortcut: DNS can change between this check and the connect; pin the address when publishers go live
+            await asyncio.to_thread(check_public, dataset["endpoint_url"])  # DNS off the event loop
+        except ValueError as e:
+            return {"error": f"refused to call this mirrored dataset: {e}"}
     try:
-        method, url, query, headers = build_request(await _spec(dataset), reachable(dataset["endpoint_url"], SOURCE_URL_MAP),
+        # Mirrored: the checked public endpoint as is; SOURCE_URL_MAP is for registrations made on this server.
+        endpoint = dataset["endpoint_url"] if dataset.get("mirror") else reachable(dataset["endpoint_url"], SOURCE_URL_MAP)
+        method, url, query, headers = build_request(await _spec(dataset), endpoint,
                                                     operation_id, params or {}, cred)
         async with httpx.AsyncClient(timeout=TIMEOUT, follow_redirects=False) as c:
             r = await c.request(method, url, params=query, headers=headers)

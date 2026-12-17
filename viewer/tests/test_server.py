@@ -12,7 +12,7 @@ from urllib.request import Request, urlopen
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from server import base_url, keycloak_logout_url, make_handler, proxy_route
+from server import base_url, keycloak_logout_url, make_handler, proxy_route, write_route
 
 CATALOGS = [{"id": "belgium", "country": "BEL", "title": "Accessibility data space catalog: Belgium", "datasets": ["fictional-venues"]},
             {"id": "france", "country": "FRA", "title": "Accessibility data space catalog: France", "datasets": ["fictional-museums"]},
@@ -34,7 +34,30 @@ class Stub(BaseHTTPRequestHandler):
     def log_message(self, *_args):
         pass
 
+    writes = []  # (method, path, Authorization, body) of every catalog write received
+
+    def catalog_write(self):
+        body = self.rfile.read(int(self.headers.get('Content-Length') or 0))
+        self.writes.append((self.command, self.path, self.headers.get('Authorization'), body))
+        if self.path.endswith('/bad'):
+            status, data = 422, {'detail': 'url: pilot.invalid must resolve to public addresses only'}
+        else:
+            status, data = (204, None) if self.command == 'DELETE' else (200, {'id': 'testville', 'status': 'ok'})
+        self.send_response(status)
+        if data is not None:
+            raw = json.dumps(data).encode()
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Content-Length', str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+        else:
+            self.end_headers()
+
+    do_PATCH = do_DELETE = catalog_write
+
     def do_POST(self):
+        if self.path.startswith('/external-catalogs'):
+            return self.catalog_write()
         self.auth.append(self.headers.get('Authorization'))
         payload = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
         assert self.path == '/demo/replay'
@@ -67,7 +90,7 @@ class Stub(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(b"<script>not allowed</script>")
             return
-        data = {"/health": {"status": "ok"}, "/catalogs": CATALOGS, "/datasets": DATASETS, "/documents": DOCUMENTS, "/context": CONTEXT, "/search": [] if query.get("tag") == ["empty"] else PASSAGES}.get(path)
+        data = {"/health": {"status": "ok"}, "/catalogs": CATALOGS, "/external-catalogs": [], "/datasets": DATASETS, "/documents": DOCUMENTS, "/context": CONTEXT, "/search": [] if query.get("tag") == ["empty"] else PASSAGES}.get(path)
         if path.startswith("/datasets/"):
             data = next((d for d in DATASETS if path.endswith('/' + d['id'])), None)
         if path == "/catalog":
@@ -234,3 +257,86 @@ class ViewerTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class ExternalCatalogWriteTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.upstream, cls.upstream_url = start_server(Stub)
+        cls.viewer, cls.url = start_server(make_handler(cls.upstream_url, cls.upstream_url, timeout=1, connector_url=cls.upstream_url))
+
+    @classmethod
+    def tearDownClass(cls):
+        for server in [cls.viewer, cls.upstream]:
+            server.shutdown()
+            server.server_close()
+
+    def send(self, method, path, body=None, **headers):
+        data = json.dumps(body).encode() if body is not None else None
+        req = Request(self.url + path, data=data, method=method,
+                      headers={'Content-Type': 'application/json', 'X-Forwarded-Access-Token': 'tok', **headers})
+        try:
+            response = urlopen(req, timeout=3)
+        except HTTPError as exc:
+            response = exc
+        with response:
+            return response.status, response.read()
+
+    def test_write_route_allowlist(self):
+        self.assertEqual(write_route('POST', '/api/catalog/external-catalogs'), '/external-catalogs')
+        self.assertEqual(write_route('PATCH', '/api/catalog/external-catalogs/testville'), '/external-catalogs/testville')
+        self.assertEqual(write_route('DELETE', '/api/catalog/external-catalogs/testville'), '/external-catalogs/testville')
+        self.assertEqual(write_route('POST', '/api/catalog/external-catalogs/testville/sync'), '/external-catalogs/testville/sync')
+        for method, path in [('POST', '/api/catalog/datasets'), ('DELETE', '/api/catalog/external-catalogs'),
+                             ('PATCH', '/api/catalog/external-catalogs/../datasets'), ('POST', '/api/catalog/external-catalogs/x/sync?a=1'),
+                             ('PUT', '/api/catalog/external-catalogs/testville'), ('POST', '/api/vochub/external-catalogs')]:
+            with self.assertRaises(LookupError, msg=(method, path)):
+                write_route(method, path)
+
+    def test_list_is_readable(self):
+        with urlopen(self.url + '/api/catalog/external-catalogs') as response:
+            self.assertEqual(json.load(response), [])
+
+    def test_write_forwards_user_token_and_body(self):
+        Stub.writes.clear()
+        status, _ = self.send('PATCH', '/api/catalog/external-catalogs/testville', {'sync_minutes': 60})
+        self.assertEqual(status, 200)
+        self.assertEqual(Stub.writes, [('PATCH', '/external-catalogs/testville', 'Bearer tok', b'{"sync_minutes": 60}')])
+        self.assertEqual(self.send('DELETE', '/api/catalog/external-catalogs/testville')[0], 204)
+        self.assertEqual(self.send('POST', '/api/catalog/external-catalogs/testville/sync', {})[0], 200)
+
+    def test_write_cross_site_refused(self):
+        Stub.writes.clear()
+        self.assertEqual(self.send('POST', '/api/catalog/external-catalogs', {}, Origin='https://unrelated.example')[0], 403)
+        self.assertEqual(self.send('POST', '/api/catalog/external-catalogs', {}, **{'Sec-Fetch-Site': 'cross-site'})[0], 403)
+        self.assertEqual(Stub.writes, [])
+
+    def test_catalog_error_passed_through(self):
+        status, body = self.send('PATCH', '/api/catalog/external-catalogs/bad', {'url': 'https://pilot.invalid/'})
+        self.assertEqual(status, 422)
+        self.assertIn('public addresses', json.loads(body)['error'])
+
+    def test_other_writes_still_refused(self):
+        self.assertEqual(self.send('PUT', '/api/catalog/datasets/x', {})[0], 405)
+
+
+def _raw_post(self, length):
+    from http.client import HTTPConnection
+    conn = HTTPConnection(self.url.split('//')[1], timeout=3)
+    conn.putrequest('POST', '/api/catalog/external-catalogs')
+    conn.putheader('Content-Type', 'application/json')
+    conn.putheader('Content-Length', length)
+    conn.endheaders()
+    status = conn.getresponse().status
+    conn.close()
+    return status
+
+
+def _test_bad_content_length_refused(self):
+    Stub.writes.clear()
+    self.assertEqual(_raw_post(self, '-1'), 400)
+    self.assertEqual(_raw_post(self, 'abc'), 400)
+    self.assertEqual(Stub.writes, [])
+
+
+ExternalCatalogWriteTests.test_bad_content_length_refused = _test_bad_content_length_refused

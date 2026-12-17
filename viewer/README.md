@@ -1,6 +1,6 @@
 # Accessibility data space viewer
 
-A separate, read-only web interface for the metadata broker and vocabulary hub.
+A separate web interface for the metadata broker and vocabulary hub: read-only, except the admins' Catalogs tab.
 It discovers all registered sources through the existing HTTP APIs; no catalog,
 source list, document corpus, credentials or place records are copied into it.
 
@@ -92,6 +92,13 @@ them only through the connector, which runs on the same Docker network (see the
 note under "Settings" in [`../dataspace/README.md`](../dataspace/README.md#settings)).
 No addresses are guessed or rewritten.
 
+## Catalogs tab (admins)
+
+Accounts with the `admin` role see a **Catalogs** tab: the pilots' external catalogs, their interval and last sync
+(with the skipped datasets and why), and buttons to add, edit, sync now and remove. The viewer passes these changes
+to the catalog with the user's token, through four allowlisted write routes; the catalog checks the role itself
+([ADR 0013](../dataspace/docs/adr/0013-external-catalogs.md)).
+
 ## Boundaries and HTTP access
 
 All implementation and tests live in `viewer/`. The root `AGENTS.md` documents the
@@ -102,7 +109,8 @@ connector’s validated read-only tools through its demo endpoint.
 
 The standard-library Python server serves static files and proxies an explicit
 GET/HEAD allowlist to the two configured services. A single same-origin POST endpoint
-repeats read-only tools through the connector. It rejects other mutation methods,
+repeats read-only tools through the connector, and four same-origin writes for the admins' Catalogs tab go to the
+catalog's `/external-catalogs` routes with the user's token. It rejects other mutation methods,
 unknown paths, unsupported query parameters, arbitrary target URLs and upstream
 redirects. Responses are bounded at 16 MiB with a 45-second upstream timeout (75 seconds
 for replay).

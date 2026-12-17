@@ -1,5 +1,7 @@
 """Turn registration records into a DCAT / DCAT-AP style RDF graph."""
 
+import json
+
 from rdflib import BNode, Graph, Literal, Namespace, URIRef
 from rdflib.namespace import DCAT, DCTERMS, FOAF, RDF, RDFS, XSD
 
@@ -16,26 +18,63 @@ CATALOGS = {
     "belgium-mobility": {"title": "Accessibility data space catalog: Belgium, mobility", "country": "BEL"},
     "france-mobility": {"title": "Accessibility data space catalog: France, mobility", "country": "FRA"},
 }
+# Placeholders for the three fields without a DCAT term, until the accessibility-dcat-ap profile exists. Unstable:
+# URNs on purpose, they promise nothing and resolve nowhere. Each holds the registration field as an rdf:JSON literal.
+PROVISIONAL = {f: URIRef(f"urn:accessibility-dataspace:provisional:{f}") for f in ("records", "operations", "assessment")}
 RDF_FORMATS = {"turtle": "turtle", "rdf+xml": "xml", "xml": "xml", "ld+json": "json-ld", "n-triples": "nt"}
+
+
+def _remote_contexts(node) -> bool:
+    """Whether a JSON-LD value holds a context to fetch (a string, a URL), anywhere in it."""
+    if isinstance(node, dict):
+        return any(_remote_contexts(v) if k != "@context" else _is_remote(v) for k, v in node.items())
+    if isinstance(node, list):
+        return any(_remote_contexts(v) for v in node)
+    return False
+
+
+def _is_remote(context) -> bool:
+    if isinstance(context, str):
+        return True
+    if isinstance(context, list):
+        return any(_is_remote(c) for c in context)
+    return isinstance(context, dict) and ("@import" in context or _remote_contexts(context))
+
+
+def parse_rdf(text: str, content_type: str) -> Graph:
+    """Parse a publisher's RDF. JSON-LD with a remote @context is refused: rdflib would fetch it itself, unchecked."""
+    fmt = next((f for k, f in RDF_FORMATS.items() if k in content_type), "turtle")
+    if fmt == "json-ld":
+        try:
+            doc = json.loads(text)
+        except ValueError as e:
+            raise ValueError("the JSON-LD document is not valid JSON") from e
+        if _remote_contexts(doc):
+            raise ValueError("JSON-LD with a remote @context is not accepted; put the context inline")
+    return Graph().parse(data=text, format=fmt)
 
 
 def extract_dataset(text: str, content_type: str) -> tuple[str, str]:
     """From a publisher's DCAT document, the one dcat:Dataset's URI and its description (with distributions) as Turtle."""
-    fmt = next((f for k, f in RDF_FORMATS.items() if k in content_type), "turtle")
-    src = Graph().parse(data=text, format=fmt)
+    src = parse_rdf(text, content_type)
     found = list(src.subjects(RDF.type, DCAT.Dataset))
     if len(found) != 1:
         raise ValueError(f"expected exactly one dcat:Dataset in the source DCAT, found {len(found)}")
-    ds, sub = found[0], Graph()
+    return str(found[0]), dataset_turtle(src, found[0])
+
+
+def dataset_turtle(src: Graph, ds) -> str:
+    """One dataset's description with its distributions, as Turtle."""
+    sub = Graph()
     for node in [ds, *src.objects(ds, DCAT.distribution)]:
         for triple in src.cbd(node):
             # Publishers' exports sometimes put plain text where an IRI belongs (e.g. "Ville de Liège"); skip those.
             if not any(isinstance(t, URIRef) and (" " in t or ":" not in t) for t in triple):
                 sub.add(triple)
-    return str(ds), sub.serialize(format="turtle")
+    return sub.serialize(format="turtle")
 
 
-def build_graph(records, base: str) -> Graph:
+def build_graph(records, base: str, catalogs: dict | None = None) -> Graph:
     g = Graph()
     g.bind("dcat", DCAT)
     g.bind("dct", DCTERMS)
@@ -45,13 +84,14 @@ def build_graph(records, base: str) -> Graph:
     g.add((cat, RDF.type, DCAT.Catalog))
     g.add((cat, DCTERMS.title, Literal("Accessibility data space catalog", lang="en")))
     subs = {}
-    for cid, c in CATALOGS.items():
+    for cid, c in (CATALOGS if catalogs is None else catalogs).items():
         sub = subs[cid] = URIRef(f"{base}/catalogs/{cid}")
         g.add((cat, DCAT.catalog, sub))
         g.add((sub, RDF.type, DCAT.Catalog))
         g.add((sub, DCTERMS.identifier, Literal(cid)))
         g.add((sub, DCTERMS.title, Literal(c["title"], lang="en")))
-        g.add((sub, DCTERMS.spatial, URIRef(f"{EU}country/{c['country']}")))
+        if c.get("country"):
+            g.add((sub, DCTERMS.spatial, URIRef(f"{EU}country/{c['country']}")))
 
     for d in records:
         ds = URIRef(f"{base}/datasets/{d['id']}")
@@ -93,6 +133,9 @@ def build_graph(records, base: str) -> Graph:
             g.add((prov, RDF.type, DCTERMS.ProvenanceStatement))
             a = d["assessment"]
             g.add((prov, RDFS.label, Literal(f"Collection methods: {', '.join(a['methods'])}. {a['note']}", lang="en")))
+        for field, prop in PROVISIONAL.items():
+            if d.get(field):
+                g.add((ds, prop, Literal(json.dumps(d[field], ensure_ascii=False), datatype=RDF.JSON)))
         for k in d["keywords"]:
             g.add((ds, DCAT.keyword, Literal(k)))
         for t in d["themes"]:

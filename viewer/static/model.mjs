@@ -35,3 +35,17 @@ export function searchParams(question, k, language, tag) {
   if (tag) params.set('tag', tag);
   return params;
 }
+
+// External catalogs: managed by admins in the broker; the catalog checks the role again on every change.
+export const isAdmin = me => list(me?.roles).includes('admin');
+
+const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+
+export function syncLabel(c) {
+  const kept = list(c.datasets).length, skipped = list(c.skipped).length;
+  if (c.status === 'failed') return `failed: ${c.error} · ${plural(kept, 'dataset')} kept`;
+  if (c.status !== 'ok') return c.status || 'never synced';
+  return `ok · ${plural(kept, 'dataset')}${skipped ? ` · ${skipped} skipped` : ''}`;
+}
+
+export const everyLabel = minutes => minutes % 60 === 0 ? `${minutes / 60} h` : `${minutes} min`;

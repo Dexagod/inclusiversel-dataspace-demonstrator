@@ -1,5 +1,5 @@
 import {initLogs} from './logs.mjs';
-import {list, safeURL, filterDatasets, filterDocuments, searchParams} from './model.mjs';
+import {list, safeURL, filterDatasets, filterDocuments, searchParams, isAdmin, syncLabel, everyLabel} from './model.mjs';
 import {renderMarkdown} from './markdown.mjs';
 
 const $ = id => document.getElementById(id);
@@ -265,15 +265,93 @@ async function search(event) {
   }
 }
 
+// External catalogs (admin): every change goes through the viewer to the catalog, which checks the admin role itself.
+async function send(method, path, body) {
+  const response = await fetch(path, {method, headers: {'Content-Type': 'application/json'},
+    body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(130000)});
+  if (response.status === 204) return null;
+  let data;
+  try { data = await response.json(); } catch { throw new Error('The catalog returned an unreadable response.'); }
+  if (!response.ok) throw new Error(data.error || `Request failed (HTTP ${response.status}).`);
+  return data;
+}
+
+function renderCatalogAdmin(catalogs) {
+  $('catalog-admin-empty').hidden = catalogs.length > 0;
+  $('catalog-admin-rows').replaceChildren(...catalogs.map(c => {
+    const sync = el('button', {class: 'button secondary', type: 'button', text: 'Sync now', 'aria-label': `Sync ${c.title} now`});
+    sync.addEventListener('click', () => runCatalogAction(sync, `Syncing ${c.title}…`,
+      () => send('POST', `api/catalog/external-catalogs/${c.id}/sync`, {}), r => `${c.title}: ${syncLabel(r)}`));
+    const edit = el('button', {class: 'text-button', type: 'button', text: 'Edit', 'aria-label': `Edit ${c.title}`});
+    edit.addEventListener('click', () => openCatalogForm(c));
+    const remove = el('button', {class: 'text-button', type: 'button', text: 'Remove', 'aria-label': `Remove ${c.title} and its mirrored datasets`});
+    remove.addEventListener('click', () => {
+      if (!confirm(`Remove ${c.title} and every dataset mirrored from it?`)) return;
+      runCatalogAction(remove, `Removing ${c.title}…`, () => send('DELETE', `api/catalog/external-catalogs/${c.id}`), () => `${c.title} removed.`);
+    });
+    const skipped = list(c.skipped).length ? el('details', {}, el('summary', {text: `${c.skipped.length} skipped`}),
+      el('ul', {}, c.skipped.map(s => el('li', {}, el('strong', {text: s.title}), ': ', s.reason)))) : null;
+    return el('tr', {},
+      el('td', {}, el('strong', {text: c.title}), el('div', {class: 'muted small'}, externalLink(c.url, c.url)),
+         c.enabled ? null : el('div', {class: 'muted small', text: 'Schedule paused'})),
+      el('td', {text: everyLabel(c.sync_minutes)}),
+      el('td', {}, el('div', {text: syncLabel(c)}), c.last_attempt ? el('div', {class: 'muted small', text: `Last attempt ${date(c.last_attempt)}`}) : null, skipped),
+      el('td', {}, sync, ' ', edit, ' ', remove));
+  }));
+}
+
+async function loadCatalogAdmin() {
+  try { renderCatalogAdmin(await api('api/catalog/external-catalogs', true)); }
+  catch (error) { message('catalogs-message', errorText(error), 'error'); }
+}
+
+async function runCatalogAction(button, busy, action, done) {
+  button.disabled = true;
+  message('catalogs-message', busy);
+  try { const result = await action(); message('catalogs-message', done(result)); }
+  catch (error) { message('catalogs-message', errorText(error), 'error'); }
+  finally { button.disabled = false; await Promise.allSettled([loadCatalogAdmin(), loadCatalog()]); }
+}
+
+function openCatalogForm(existing) {
+  const form = $('catalog-form');
+  form.reset();
+  form.dataset.editing = existing ? existing.id : '';
+  $('catalog-form-title').textContent = existing ? `Edit ${existing.title}` : 'Add catalog';
+  form.elements.id.disabled = Boolean(existing);
+  if (existing) for (const name of ['id', 'title', 'url', 'country', 'sync_minutes']) form.elements[name].value = existing[name] ?? '';
+  if (existing) form.elements.enabled.checked = existing.enabled;
+  message('catalog-form-message');
+  $('catalog-dialog').showModal();
+}
+
+async function saveCatalog(event) {
+  event.preventDefault();
+  const form = event.target, editing = form.dataset.editing;
+  const body = {title: form.elements.title.value.trim(), url: form.elements.url.value.trim(),
+                country: form.elements.country.value.trim() || null,
+                sync_minutes: Number(form.elements.sync_minutes.value), enabled: form.elements.enabled.checked};
+  if (!editing) body.id = form.elements.id.value.trim();
+  message('catalog-form-message', 'Saving…');
+  try {
+    await (editing ? send('PATCH', `api/catalog/external-catalogs/${editing}`, body) : send('POST', 'api/catalog/external-catalogs', body));
+    $('catalog-dialog').close();
+    message('catalogs-message', editing ? 'Saved.' : 'Added; the first sync is running. Refresh in a moment to see its outcome.');
+    await loadCatalogAdmin();
+  } catch (error) { message('catalog-form-message', errorText(error), 'error'); }
+}
+
 function navigate() {
-  const selected = ['#vocabulary', '#logs'].includes(location.hash) ? location.hash.slice(1) : 'catalog';
-  for (const name of ['catalog', 'vocabulary', 'logs']) {
+  const allowed = ['#vocabulary', '#logs', ...(state.admin ? ['#catalogs'] : [])];
+  const selected = allowed.includes(location.hash) ? location.hash.slice(1) : 'catalog';
+  if (selected === 'catalogs') loadCatalogAdmin();
+  for (const name of ['catalog', 'vocabulary', 'catalogs', 'logs']) {
     const active = selected === name;
     $(name + '-view').hidden = !active;
     $('nav-' + name).classList.toggle('active', active);
     if (active) $('nav-' + name).setAttribute('aria-current', 'page'); else $('nav-' + name).removeAttribute('aria-current');
   }
-  document.title = `${{catalog: 'Metadata broker', vocabulary: 'Vocabulary hub', logs: 'Connector logs'}[selected]} · Accessibility data space`;
+  document.title = `${{catalog: 'Metadata broker', vocabulary: 'Vocabulary hub', catalogs: 'External catalogs', logs: 'Connector logs'}[selected]} · Accessibility data space`;
 }
 $('refresh-catalog').addEventListener('click', loadCatalog);
 $('refresh-vocabulary').addEventListener('click', loadVocabulary);
@@ -294,6 +372,15 @@ document.querySelectorAll('[data-question]').forEach(button => button.addEventLi
 $('close-dialog').addEventListener('click', () => $('dataset-dialog').close());
 $('dataset-dialog').addEventListener('close', () => { state.detailRequest++; });
 window.addEventListener('hashchange', navigate);
-api('api/me').then(me => { if (me.logout_url) $('logout').href = me.logout_url; if (me.user) { $('user-name').textContent = `Signed in as ${me.user}`; $('user-name').hidden = false; } }).catch(() => {});
+$('add-catalog').addEventListener('click', () => openCatalogForm(null));
+$('close-catalog-dialog').addEventListener('click', () => $('catalog-dialog').close());
+$('catalog-form').addEventListener('submit', saveCatalog);
+api('api/me').then(me => {
+  if (me.logout_url) $('logout').href = me.logout_url;
+  if (me.user) { $('user-name').textContent = `Signed in as ${me.user}`; $('user-name').hidden = false; }
+  state.admin = isAdmin(me);
+  $('nav-catalogs').hidden = !state.admin;
+  if (state.admin && location.hash === '#catalogs') navigate();
+}).catch(() => {});
 navigate(); renderMetrics(); initLogs();
 await Promise.allSettled([loadCatalog(), loadVocabulary()]);

@@ -31,6 +31,7 @@ ROUTES = {
     ("catalog", "/catalogs"): set(),
     ("catalog", "/datasets"): {"q", "spatial", "language", "catalog"},
     ("catalog", "/catalog"): {"format"},
+    ("catalog", "/external-catalogs"): set(),
     ("vochub", "/health"): set(),
     ("vochub", "/documents"): set(),
     ("vochub", "/context"): set(),
@@ -78,6 +79,20 @@ def proxy_route(target):
             raise ValueError("Result count must be between 1 and 50")
     suffix = "?" + urlencode(query) if query else ""
     return service, path + suffix
+
+
+CATALOG_ID = r"[a-z0-9][a-z0-9-]{1,30}"
+WRITES = [("POST", r"/external-catalogs"), ("PATCH", rf"/external-catalogs/{CATALOG_ID}"),
+          ("DELETE", rf"/external-catalogs/{CATALOG_ID}"), ("POST", rf"/external-catalogs/{CATALOG_ID}/sync")]
+
+
+def write_route(method, target):
+    """The catalog path for one of the few writes the viewer passes on (managing external catalogs); else LookupError.
+    The catalog authorizes every write itself, with the user's token."""
+    match = re.fullmatch(r"/api/catalog(/[a-z0-9/-]+)", target)
+    if match and any(method == m and re.fullmatch(p, match.group(1)) for m, p in WRITES):
+        return match.group(1)
+    raise LookupError("This write is not available in the viewer")
 
 
 def keycloak_logout_url(auth_public_url, viewer_public_url):
@@ -182,12 +197,64 @@ def make_handler(catalog_url, vochub_url, timeout=45, log_file=None, connector_u
         def readonly(self):
             self.error(405, "The viewer is read-only; only GET and HEAD are allowed")
 
+        def cross_site(self):
+            origin = self.headers.get('Origin')
+            return (self.headers.get('Sec-Fetch-Site') == 'cross-site'
+                    or bool(origin and urlsplit(origin).netloc != self.headers.get('Host')))
+
+        def catalog_write(self):
+            try:
+                path = write_route(self.command, self.path)
+            except LookupError:
+                return self.readonly()
+            if self.cross_site():
+                return self.error(403, 'Changes must come from this viewer')
+            try:
+                length = int(self.headers.get('Content-Length') or 0)
+            except ValueError:
+                length = -1
+            if length < 0:
+                return self.error(400, 'Invalid Content-Length')
+            if length and self.headers.get('Content-Type', '').split(';')[0] != 'application/json':
+                return self.error(415, 'JSON required')
+            if length > 65536:
+                return self.error(413, 'Request must be at most 64 KiB')
+            body = self.rfile.read(length) if length else None
+            headers = {'User-Agent': USER_AGENT, 'Accept': 'application/json'}
+            if body is not None:
+                headers['Content-Type'] = 'application/json'
+            token = self.headers.get('X-Forwarded-Access-Token')  # set by oauth2-proxy; the catalog checks it
+            if token:
+                headers['Authorization'] = 'Bearer ' + token
+            try:
+                req = Request(upstreams['catalog'] + path, data=body, method=self.command, headers=headers)
+                with opener.open(req, timeout=120) as response:  # a sync fetches every listed OpenAPI document
+                    raw = response.read(MAX_RESPONSE + 1)
+                    if len(raw) > MAX_RESPONSE:
+                        return self.error(502, 'Catalog response is too large to display')
+                    self.respond(response.status, raw)
+            except HTTPError as exc:
+                try:
+                    detail = json.loads(exc.read(65536)).get('detail')
+                except (ValueError, AttributeError):
+                    detail = None
+                exc.close()
+                if isinstance(detail, list):  # FastAPI validation errors
+                    detail = '; '.join(f"{'.'.join(map(str, d.get('loc', [])[1:]))}: {d.get('msg')}" for d in detail)
+                if 400 <= exc.code < 500:
+                    return self.error(exc.code, str(detail or f'The catalog refused the change (HTTP {exc.code})'))
+                self.error(502, f'The catalog returned HTTP {exc.code}')
+            except (TimeoutError, socket.timeout):
+                self.error(504, 'The catalog took too long; the change may still complete. Refresh to check.')
+            except (URLError, OSError):
+                self.error(502, 'Cannot reach the catalog service')
+
         def do_POST(self):
+            if self.path.startswith('/api/catalog/'):
+                return self.catalog_write()
             if self.path != '/api/logs/replay':
                 return self.readonly()
-            origin = self.headers.get('Origin')
-            if (self.headers.get('Sec-Fetch-Site') == 'cross-site'
-                    or (origin and urlsplit(origin).netloc != self.headers.get('Host'))):
+            if self.cross_site():
                 return self.error(403, 'Replay requests must come from this viewer')
             if self.headers.get('Content-Type', '').split(';')[0] != 'application/json':
                 return self.error(415, 'JSON required')
@@ -228,7 +295,8 @@ def make_handler(catalog_url, vochub_url, timeout=45, log_file=None, connector_u
             except (URLError, OSError):
                 self.error(502, 'Cannot reach the connector for replay; check CONNECTOR_URL')
 
-        do_PUT = do_DELETE = do_PATCH = do_OPTIONS = readonly
+        do_PATCH = do_DELETE = catalog_write
+        do_PUT = do_OPTIONS = readonly
 
     return Handler
 

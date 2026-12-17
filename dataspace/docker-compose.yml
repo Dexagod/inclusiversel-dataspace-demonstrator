@@ -41,6 +41,8 @@ services:
       CATALOG_BASE_URL: ${CATALOG_BASE_URL:-http://localhost:8001}
       AUTH_PUBLIC_URL: ${AUTH_PUBLIC_URL:-http://localhost:8080/auth}
       AUTH_JWKS_URL: ${AUTH_JWKS_URL:-http://auth:8080/auth/realms/dataspace/protocol/openid-connect/certs}
+      MIRROR_ALLOWED_HOSTS: ${MIRROR_ALLOWED_HOSTS:-}  # hosts exempt from the public-address check of mirrored catalogs
+    extra_hosts: ["host.docker.internal:host-gateway"]  # make e2e serves its test pilot from the host (Linux)
     volumes:
       - catalog-data:/data
     depends_on:
@@ -76,6 +78,7 @@ services:
       AUTH_PUBLIC_URL: ${AUTH_PUBLIC_URL:-http://localhost:8080/auth}
       AUTH_JWKS_URL: ${AUTH_JWKS_URL:-http://auth:8080/auth/realms/dataspace/protocol/openid-connect/certs}
       CONNECTOR_PUBLIC_URL: ${CONNECTOR_PUBLIC_URL:-http://localhost:8800}
+      MIRROR_ALLOWED_HOSTS: ${MIRROR_ALLOWED_HOSTS:-}  # same list as the catalog's
     extra_hosts: ["host.docker.internal:host-gateway"]  # reach SSH tunnels on the host (Linux; built in on Docker Desktop)
     volumes:
       - ./config:/config:ro

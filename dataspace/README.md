@@ -63,6 +63,7 @@ In `dataspace/.env` (read by Compose; restart with `make up` after a change):
 | `CATALOG_BIND` | `127.0.0.1` | Same, for port 8001 |
 | `VOCHUB_BIND` | `127.0.0.1` | Keep |
 | `ACCESLIBRE_API_KEY`, `TOEVLA_API_TOKEN` | | Source API keys, as on a laptop |
+| `MIRROR_ALLOWED_HOSTS` | empty | Host names exempt from the public-address check of [external catalogs](#external-catalogs-from-pilots), comma-separated: only for a pilot hosted on this server itself. Locally, `make e2e` needs `host.docker.internal,catalog` |
 | `CALL_LOG` | `0` | `1` logs every tool call of the connector (see [Logging tool calls](#logging-tool-calls)); it records the users' questions, so switch it on only to analyse |
 
 The login settings are in [Keycloak login](#keycloak-login) below. The six secrets there have no default: the five of Keycloak, the seeder and the preset accounts are needed by **every `docker compose` command in this folder (and `make -C ../viewer up`), which fails until they are set in `dataspace/.env`**; the cookie secret is needed by the viewer.
@@ -465,6 +466,26 @@ Datasets belong to a sub-catalog through the optional `catalog` field: `belgium`
 
 Other calls: `POST /datasets` (create only), `DELETE /datasets/{id}`, `GET /datasets?q=&theme=&spatial=&language=`, `GET /catalog?format=turtle|jsonld`, `GET /catalogs/{id}`, `/services/{id}` and `/themes/{slug}` (DCAT description of each URI in the export), `GET /services/{id}/openapi.json` (the OpenAPI copy), `GET|POST /sparql`. Registrations are stored on the `catalog-data` volume.
 
+## External catalogs from pilots
+
+A pilot publishes a DCAT(-AP) catalog at a URL of its own (Turtle, RDF/XML or JSON-LD). An admin adds that URL, in the viewer's **Catalogs** tab or with `POST /external-catalogs`; the catalog then copies the metadata of every dataset that a `dcat:DataService` serves into one sub-catalog, named after the external catalog's id, every `sync_minutes` (default 1440, at least 15) and on **Sync now**. Only metadata is copied; the connector calls the pilot's API live, as for any source ([ADR 0013](docs/adr/0013-external-catalogs.md)).
+
+```bash
+curl -X POST http://localhost:8001/external-catalogs -H "Authorization: Bearer $ADMIN_TOKEN" \
+  -H 'content-type: application/json' \
+  -d '{"id": "testville", "title": "Pilot Testville", "url": "https://data.testville.example/catalog.ttl"}'
+```
+
+- **Mapping.** Standard DCAT terms map to the registration fields of [Publishing a dataset](#publishing-a-dataset): `dct:title` and `dct:description` (English preferred), `dct:publisher`, `dct:license` (or the `dct:rights` label as `licence_note`), the service's `dcat:endpointURL` and `dcat:endpointDescription` (the OpenAPI 3.x document), `dcat:keyword`, `dcat:theme`, `dct:language`, `dct:spatial`, `dct:accrualPeriodicity`, `dcat:landingPage`, `dcat:contactPoint`, `dct:conformsTo` and the service's `dct:accessRights`. Dataset ids become `<catalog-id>--<dct:identifier>`.
+- **Skipped datasets** are listed with a reason (no data service, no OpenAPI 3, authentication other than an API key or bearer token, an address that is not public, an id already taken); the rest still syncs.
+- **A failed sync keeps the last good mirror**: an unreachable or unreadable document, every dataset skipped, or **a catalog with no served dataset at all**. An empty catalog counts as a failure on purpose, so a broken export never wipes a pilot's datasets; to empty it, remove the catalog.
+- **Addresses.** The catalog URL, the API and its OpenAPI document must resolve to public addresses, not Docker names, localhost or the LAN; `MIRROR_ALLOWED_HOSTS` exempts named hosts. JSON-LD must carry its `@context` inline, not as a URL.
+- **Limits.** 30 seconds and 5 MB per document, at most 200 served datasets per catalog (the rest are listed as skipped).
+- **No API keys.** The connector never sends a configured key to a mirrored dataset; keys per account come later.
+- **Provisional properties (unstable).** `records`, `operations` and `assessment` have no DCAT term yet; they travel as `rdf:JSON` literals under `urn:accessibility-dataspace:provisional:records`, `…:operations` and `…:assessment`. This catalog's own export carries them too, so one data space can mirror another. They will be replaced by the accessibility-dcat-ap profile.
+
+Adding, editing, syncing and removing need the `admin` role; `GET /external-catalogs` is open and shows each catalog's last outcome.
+
 ## API keys for sources
 
 The connector, not the agent, holds the keys. Add an entry per dataset id to `config/credentials.yaml` that refers to an environment variable, and put the value in `.env`:
@@ -573,7 +594,7 @@ connector/        MCP server; openapi_calls.py holds validation and key injectio
                   evidence from a registration's `records`; calls.py summarises the call log
 config/           credentials.yaml: the connector's per-dataset API keys (references to env vars only)
 auth/             realm.json: the Keycloak realm (clients, roles, audiences, preset accounts, registration policy)
-docs/adr/         decisions (0001 sub-catalogs ... 0012 authentication with Keycloak)
+docs/adr/         decisions (0001 sub-catalogs ... 0013 external catalogs)
 ```
 
 ## Limits of this version

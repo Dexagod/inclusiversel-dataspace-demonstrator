@@ -1,14 +1,43 @@
 """Pure helpers: condense an OpenAPI document, validate a call against it, inject source credentials, and make
 source answers small enough for an agent."""
 
+import ipaddress
 import json
 import os
 import re
+import socket
 from urllib.parse import quote, urlsplit
 
 import yaml
 
 READ_METHODS = {"get", "head"}
+
+
+# Host names exempt from the public-address check for mirrored datasets; operator's .env only (ADR 0013).
+ALLOWED_HOSTS = {h.strip().lower() for h in os.environ.get("MIRROR_ALLOWED_HOSTS", "").split(",") if h.strip()}
+
+
+def resolve(host: str) -> list[str]:
+    return [info[4][0] for info in socket.getaddrinfo(host, None)]
+
+
+def check_public(url: str, allowed: set[str] | None = None) -> None:
+    """Raise ValueError unless url is http(s) and resolves only to public addresses. Same rule as the catalog's
+    mirror.check_public, copied on purpose: the two services ship as separate images."""
+    allowed = ALLOWED_HOSTS if allowed is None else allowed
+    parts = urlsplit(url)
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        raise ValueError(f"{url!r} is not an http(s) URL with a host")
+    host = parts.hostname.lower()
+    if host in allowed:
+        return
+    try:
+        addresses = resolve(host)
+    except OSError as e:
+        raise ValueError(f"{host} does not resolve: {e}") from e
+    private = [a for a in addresses if not ipaddress.ip_address(a.split("%")[0]).is_global]
+    if private or not addresses:
+        raise ValueError(f"{host} must resolve to public addresses only, not {', '.join(private) or 'nothing'}")
 
 
 def parse_url_map(text: str) -> list[tuple[str, str]]:
