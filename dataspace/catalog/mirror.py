@@ -66,7 +66,9 @@ async def _fetch(url, accept, transport, allowed, max_bytes) -> httpx.Response:
                         body += chunk
                         if len(body) > max_bytes:
                             raise ValueError(f"{url} is too large (over {max_bytes} bytes)")
-                    return httpx.Response(r.status_code, headers=r.headers, content=bytes(body), request=r.request)
+                    # the body is already decompressed: drop the headers that describe the compressed form
+                    headers = [(k, v) for k, v in r.headers.items() if k not in ("content-encoding", "content-length")]
+                    return httpx.Response(r.status_code, headers=headers, content=bytes(body), request=r.request)
             except (httpx.HTTPError, httpx.InvalidURL) as e:
                 raise ValueError(f"{url} could not be fetched: {e}") from e
     raise ValueError(f"more than {MAX_REDIRECTS} redirects")

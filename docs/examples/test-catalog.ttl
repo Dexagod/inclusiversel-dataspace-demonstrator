@@ -1,0 +1,27 @@
+# A small DCAT catalog to try external-catalog mirroring with: publish this file at any public URL
+# (a GitHub Gist "raw" link works) and add that URL in the viewer's Catalogs tab, as admin.
+# It describes one real, free API (no key): Open-Meteo's terrain elevation, useful for slopes on routes.
+@prefix dcat: <http://www.w3.org/ns/dcat#> .
+@prefix dct:  <http://purl.org/dc/terms/> .
+@prefix foaf: <http://xmlns.com/foaf/0.1/> .
+
+<urn:test-catalog:catalog> a dcat:Catalog ;
+  dct:title "Test catalog for mirroring"@en ;
+  dcat:dataset <urn:test-catalog:elevation> ;
+  dcat:service <urn:test-catalog:elevation-api> .
+
+<urn:test-catalog:elevation> a dcat:Dataset ;
+  dct:identifier "elevation" ;
+  dct:title "Terrain elevation"@en ;
+  dct:description "Terrain elevation in metres for any coordinate, from a 90-metre digital elevation model. Comparing points along a route shows how steep it is, which matters for wheelchair users and people who walk with difficulty."@en ;
+  dct:publisher [ a foaf:Agent ; foaf:name "Open-Meteo" ; foaf:homepage <https://open-meteo.com/> ] ;
+  dct:license <https://creativecommons.org/licenses/by/4.0/> ;
+  dcat:keyword "elevation", "slope", "terrain" ;
+  dct:language <http://publications.europa.eu/resource/authority/language/ENG> ;
+  dcat:landingPage <https://open-meteo.com/en/docs/elevation-api> .
+
+<urn:test-catalog:elevation-api> a dcat:DataService ;
+  dct:title "Open-Meteo Elevation API"@en ;
+  dcat:endpointURL <https://api.open-meteo.com/> ;
+  dcat:endpointDescription <https://raw.githubusercontent.com/open-meteo/open-meteo/main/openapi/elevation.yml> ;
+  dcat:servesDataset <urn:test-catalog:elevation> .

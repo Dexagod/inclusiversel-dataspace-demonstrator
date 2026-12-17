@@ -97,3 +97,12 @@ def test_http_error_is_readable(dns):
     transport, _ = serve(lambda r: httpx.Response(404))
     with pytest.raises(ValueError, match="404"):
         asyncio.run(mirror.fetch("https://pilot.example/d.ttl", "text/turtle", transport=transport, allowed=set()))
+
+
+def test_gzipped_answer_is_read(dns):
+    import gzip
+    dns["pilot.example"] = [PUBLIC]
+    transport, _ = serve(lambda r: httpx.Response(200, headers={"content-encoding": "gzip"},
+                                                  content=gzip.compress(b"<a> <b> <c> .")))
+    r = asyncio.run(mirror.fetch("https://pilot.example/d.ttl", "text/turtle", transport=transport, allowed=set()))
+    assert r.text == "<a> <b> <c> ."
