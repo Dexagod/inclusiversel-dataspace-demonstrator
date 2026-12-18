@@ -1,6 +1,7 @@
 # Accessibility data space viewer
 
-A separate web interface for the metadata broker and vocabulary hub: read-only, except the admins' Catalogs tab.
+A separate web interface for the metadata broker and vocabulary hub: read-only, except what admins manage (the
+Catalogs tab and the hub's documents).
 It discovers all registered sources through the existing HTTP APIs; no catalog,
 source list, document corpus, credentials or place records are copied into it.
 
@@ -99,6 +100,14 @@ Accounts with the `admin` role see a **Catalogs** tab: the pilots' external cata
 to the catalog with the user's token, through four allowlisted write routes; the catalog checks the role itself
 ([ADR 0013](../dataspace/docs/adr/0013-external-catalogs.md)).
 
+## Hub documents (admins)
+
+On the Vocabulary hub page, accounts with the `admin` role also see **Add by URL**, **Upload file** (at most 50 MB)
+and **Edit permanent context**, and a **Remove** button per document; each document shows who added it. The viewer
+passes these to the hub with the user's token, through four more allowlisted write routes; the hub checks the role
+itself, and fetches only public addresses for "Add by URL" ([ADR 0014](../dataspace/docs/adr/0014-hub-writes-and-call-log.md)).
+Documents added here stay when `make reset-knowledge` reloads the standard collection.
+
 ## Boundaries and HTTP access
 
 All implementation and tests live in `viewer/`. The root `AGENTS.md` documents the
@@ -109,8 +118,10 @@ connector’s validated read-only tools through its demo endpoint.
 
 The standard-library Python server serves static files and proxies an explicit
 GET/HEAD allowlist to the two configured services. A single same-origin POST endpoint
-repeats read-only tools through the connector, and four same-origin writes for the admins' Catalogs tab go to the
-catalog's `/external-catalogs` routes with the user's token. It rejects other mutation methods,
+repeats read-only tools through the connector, and eight same-origin writes for admins go on with the user's token:
+four to the catalog's `/external-catalogs` routes (Catalogs tab) and four to the hub (`POST /documents` as a
+multipart upload of at most 51 MiB, `POST /documents/url`, `PUT /context`, `DELETE /documents/{id}`; 300-second
+timeout). It rejects other mutation methods,
 unknown paths, unsupported query parameters, arbitrary target URLs and upstream
 redirects. Responses are bounded at 16 MiB with a 45-second upstream timeout (75 seconds
 for replay).
@@ -151,7 +162,7 @@ in the page and are neither written to the log snapshot nor browser storage.
 
 After upgrading, rebuild the connector to enable metadata and the replay endpoint:
 `docker compose -f dataspace/docker-compose.yml up --build -d --no-deps connector`.
-Re-run the collector as described below. Metadata cannot be added retroactively
+Metadata cannot be added retroactively
 to historical call entries.
 
 For a recorded demo, export from the machine running the connector:
@@ -166,27 +177,16 @@ are not uploaded or saved in browser storage. JSONL, plain Docker logs and Compo
 prefixes are accepted; non-call lines are skipped. Imports are limited to 8 MiB
 and the latest 1,000 calls. Arguments are shown only when a call is expanded.
 
-For a live, closed demonstration, with `CALL_LOG=1` already enabled on the
-connector, run these in separate terminals from the repository root:
+**Live calls.** With `CALL_LOG=1` in `dataspace/.env`, the connector also appends every call-log line to
+`/logs/calls.jsonl` on the Docker volume `accessibility-dataspace-call-logs`, which the viewer mounts read-only. So
+the Logs tab is live after every `make start`, `make restart` or reboot, with no collector to run; select **Refresh
+live every 3 seconds** (polling pauses while the tab is hidden). The connector keeps the file to its last 1,000 calls
+once it passes 4 MiB. No container gets the Docker socket. For a Python-hosted viewer, set
+`VIEWER_LOG_FILE=/absolute/path/to/calls.jsonl` before `make -C viewer run`.
 
-```sh
-make -C viewer logs       # follows Docker stdout; Ctrl+C stops collection
-make -C viewer demo-up    # starts only the viewer, with the snapshot mounted read-only
-```
-
-Open the Logs tab and select **Refresh live every 3 seconds**. Polling pauses when
-the tab or browser document is hidden. `python3 viewer/collect_logs.py --container
-NAME` selects a differently named connector. Re-run the collector after recreating
-the connector container. For a Python-hosted viewer, set
-`VIEWER_LOG_FILE=/absolute/path/to/viewer/.logs/calls.jsonl` before `make -C viewer run`.
-
-The collector runs on the Docker host; the viewer never gets the Docker socket.
-Snapshots contain only call-log fields, not source response bodies, and `.logs/`
-is excluded from Git and Docker builds. Logs include user questions: the normal
-Compose configuration leaves the live endpoint disabled. Enable the demo override
-only for an audience allowed to see those questions. Stop the collector and run
-`make -C viewer up` to remove the live feed afterward; the last local snapshot is
-retained until you remove it. Imported files remain local to that browser tab.
+Logs include user questions and are shown to every signed-in account. Switch them off with `CALL_LOG=0` (then
+`docker compose up -d connector` in `dataspace/`): the connector then removes the calls already logged when it
+starts. Imported files remain local to that browser tab.
 
 ## Verification commands
 

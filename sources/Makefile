@@ -13,7 +13,7 @@ down:
 
 test:          ## offline unit tests of the proxies
 	@for c in $(TESTED); do echo "== $$c"; (cd $$c && $(PY) --with-requirements requirements.txt --with pytest pytest -q) || exit 1; done
-	@echo "== seeder token"; $(PY) --with httpx --with pytest pytest -q tests/test_token.py
+	@echo "== seeder token and seeding"; $(PY) --with httpx --with pyyaml --with pytest pytest -q tests/test_token.py tests/test_seed_knowledge.py
 
 register:      ## register every */registration.json in the catalog over HTTP
 	@$(SECRET) $(PY) --with httpx --with pyyaml python seed.py register

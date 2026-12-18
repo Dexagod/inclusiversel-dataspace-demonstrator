@@ -47,7 +47,7 @@ The stack runs the same way on a server. Clone the repository there, copy the Pi
 | --- | --- | --- |
 | **8800** | connector, MCP endpoint `/mcp` | **Yes: this is the only port an agent needs.** Publish it through a reverse proxy with HTTPS; it needs a Keycloak login (see below) |
 | 8001 | catalog: DCAT export, search, SPARQL, registration | Optional, to publish the DCAT catalog. Writes need an `admin` token, but expose only `GET` anyway (see below) |
-| 8002 | vocabulary hub | No. Ingestion has no authentication; reach it through an SSH tunnel |
+| 8002 | vocabulary hub | No. Writes need an admin token, but reads are open; reach it through an SSH tunnel |
 | 8102 to 8107 | source proxies (in `../sources`) | No. The catalog and connector call them over the Docker network, and the PictoAccess proxy serves non-public data |
 | 8090 | [viewer](../viewer/README.md) (separate Compose project), served by oauth2-proxy | Optional, through the reverse proxy under `/viewer/`; login required |
 | 8080 | Keycloak (`auth`), login pages and token endpoint | **Yes, if the connector or viewer is published:** through the reverse proxy under `/auth/` (agents and browsers log in there) |
@@ -64,7 +64,7 @@ In `dataspace/.env` (read by Compose; restart with `make up` after a change):
 | `VOCHUB_BIND` | `127.0.0.1` | Keep |
 | `ACCESLIBRE_API_KEY`, `TOEVLA_API_TOKEN` | | Source API keys, as on a laptop |
 | `MIRROR_ALLOWED_HOSTS` | empty | Host names exempt from the public-address check of [external catalogs](#external-catalogs-from-pilots), comma-separated: only for a pilot hosted on this server itself. Locally, `make e2e` needs `host.docker.internal,catalog` |
-| `CALL_LOG` | `0` | `1` logs every tool call of the connector (see [Logging tool calls](#logging-tool-calls)); it records the users' questions, so switch it on only to analyse |
+| `CALL_LOG` | `0` | `1` logs every tool call of the connector (see [Logging tool calls](#logging-tool-calls)); it records the users' questions, so switch it on only to analyse. The lines also go to a file the viewer's Logs tab reads (volume `accessibility-dataspace-call-logs`) |
 
 The login settings are in [Keycloak login](#keycloak-login) below. The six secrets there have no default: the five of Keycloak, the seeder and the preset accounts are needed by **every `docker compose` command in this folder (and `make -C ../viewer up`), which fails until they are set in `dataspace/.env`**; the cookie secret is needed by the viewer.
 
@@ -128,7 +128,8 @@ Changing `AUTH_PUBLIC_URL`, `VIEWER_PUBLIC_URL` or `AUTH_TRUSTED_HOST` on a Keyc
 
 What still holds:
 
-- **The vochub's ingestion and the source proxies have no authentication.** Keep ports 8002 and 8102 to 8107 private.
+- **The source proxies have no authentication, and the vochub's reads are open.** Keep ports 8002 and 8102 to 8107
+  private. Writes to the vochub need an admin token ([ADR 0014](docs/adr/0014-hub-writes-and-call-log.md)).
 - **The catalog's read API is open** (search, DCAT export, `/datasets`); its writes (`POST`/`PUT`/`DELETE /datasets`) need an `admin` token. The proxy examples below still pass only `GET` and `HEAD` of the catalog.
 - **Keycloak down:** the catalog and the connector still start and open endpoints work; a catalog write answers 503, the connector answers 401.
 - A source's own API may still require a key or token; the connector adds it (see [API keys for sources](#api-keys-for-sources)).
@@ -507,9 +508,15 @@ Restart the connector after changing `.env` (`docker compose up -d connector`); 
 
 The hub holds domain knowledge: what labels, pictograms, criteria and data standards mean, as cited passages. It does not hold the catalog's dataset metadata; agents find datasets with `catalog_search`. Loading dataset descriptions into the hub as well was considered and left out for now: it would duplicate the catalog and need re-ingesting after every registration. The demo documents, including the project's literature study, are listed in [`../sources/domain-knowledge.yaml`](../sources/domain-knowledge.yaml) and loaded with `make knowledge` in `../sources`; decisions in [ADR 0007](docs/adr/0007-vocabulary-hub-context-summaries-hybrid-search.md).
 
+Adding, removing and the permanent context need a token with the `admin` role, as for the catalog (admins use the
+viewer's Vocabulary hub page; `seed.py` uses the seeder's token). The hub records who added each document
+(`added_by`), and `make reset-knowledge` removes only the documents the seeder added. "Add by URL" fetches only
+public addresses, checked at every redirect ([ADR 0014](docs/adr/0014-hub-writes-and-call-log.md)).
+
 ```bash
-curl -F file=@guide.pdf -F language=nl -F tags=criteria -F summary="Inter's guide to ..." http://localhost:8002/documents
-curl -X POST http://localhost:8002/documents/url -H 'content-type: application/json' \
+TOKEN=...  # an admin's access token
+curl -H "Authorization: Bearer $TOKEN" -F file=@guide.pdf -F language=nl -F tags=criteria -F summary="Inter's guide to ..." http://localhost:8002/documents
+curl -X POST http://localhost:8002/documents/url -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
      -d '{"url": "https://access-i.be/en/?p=1453", "language": "en", "tags": ["access-i"], "summary": "Access-i audits places ..."}'
 curl 'http://localhost:8002/search?q=rolstoeltoegankelijk+toilet&k=5'
 ```
@@ -563,7 +570,7 @@ The connector provides these tools:
 
 ## Logging tool calls
 
-To see what an agent asks and where the time goes, set `CALL_LOG=1` in `.env` and restart the connector (`docker compose up -d connector`; for one session also `CALL_LOG=1 docker compose up -d connector`). It then writes one JSON line per tool call to its log: start time, tool, arguments, duration in ms, size of the answer in characters, and for source calls the HTTP status, an error, and whether the answer was cut off (`truncated`, `records_cut`). The returned data itself is never logged, nor the API keys (they are added after the arguments are logged).
+To see what an agent asks and where the time goes, set `CALL_LOG=1` in `.env` and restart the connector (`docker compose up -d connector`; for one session also `CALL_LOG=1 docker compose up -d connector`). It then writes one JSON line per tool call to its log, and the same line to `/logs/calls.jsonl` on the volume `accessibility-dataspace-call-logs`, which the viewer's Logs tab reads (kept to the last 1,000 calls once over 4 MiB; removed when the connector starts with `CALL_LOG=0`): start time, tool, arguments, duration in ms, size of the answer in characters, and for source calls the HTTP status, an error, and whether the answer was cut off (`truncated`, `records_cut`). The returned data itself is never logged, nor the API keys (they are added after the arguments are logged).
 
 ```bash
 make calls             # every logged call, grouped per question
@@ -594,7 +601,7 @@ connector/        MCP server; openapi_calls.py holds validation and key injectio
                   evidence from a registration's `records`; calls.py summarises the call log
 config/           credentials.yaml: the connector's per-dataset API keys (references to env vars only)
 auth/             realm.json: the Keycloak realm (clients, roles, audiences, preset accounts, registration policy)
-docs/adr/         decisions (0001 sub-catalogs ... 0013 external catalogs)
+docs/adr/         decisions (0001 sub-catalogs ... 0013 external catalogs, 0014 hub writes and call log)
 ```
 
 ## Limits of this version

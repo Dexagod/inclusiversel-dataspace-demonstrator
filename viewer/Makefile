@@ -17,10 +17,3 @@ up:
 down:
 	docker compose --env-file ../dataspace/.env down
 
-.PHONY: logs demo-up
-logs:
-	$(PYTHON) collect_logs.py
-
-demo-up:
-	mkdir -p .logs
-	docker compose --env-file ../dataspace/.env -f docker-compose.yml -f docker-compose.demo.yml up --build -d --wait

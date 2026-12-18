@@ -49,3 +49,16 @@ export function syncLabel(c) {
 }
 
 export const everyLabel = minutes => minutes % 60 === 0 ? `${minutes / 60} h` : `${minutes} min`;
+
+// Fields of the "add document" forms as the hub expects them: trimmed, empty ones left out, tags as a list.
+export function documentMeta(fields) {
+  const meta = {};
+  for (const [key, value] of Object.entries(fields)) {
+    const text = String(value ?? '').trim();
+    if (key === 'tags') {
+      const tags = text.split(',').map(t => t.trim()).filter(Boolean);
+      if (tags.length) meta.tags = tags;
+    } else if (text) meta[key] = text;
+  }
+  return meta;
+}

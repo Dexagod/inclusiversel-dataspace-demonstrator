@@ -4,6 +4,7 @@ import asyncio
 import functools
 import json
 import os
+import sys
 import time
 import uuid
 from datetime import datetime, timezone
@@ -34,6 +35,7 @@ SPEC_TTL = float(os.environ.get("SPEC_CACHE_S", "3600"))  # OpenAPI documents ra
 HIT_DESCRIPTION = 300  # characters of a dataset's description in catalog_search hits; get_openapi gives all of it
 # One JSON line per tool call on stdout. Off by default: the arguments hold the users' questions.
 CALL_LOG = os.environ.get("CALL_LOG", "").lower() in {"1", "true", "yes"}
+CALL_LOG_FILE = os.environ.get("CALL_LOG_FILE")  # also append each line here: the viewer reads it (shared volume)
 CONNECTOR_PUBLIC_URL = os.environ.get("CONNECTOR_PUBLIC_URL", "http://localhost:8800").rstrip("/")
 
 
@@ -136,6 +138,32 @@ def as_text(fn):
     return wrapper
 
 
+def append_call_log(path: str, line: str, limit: int = 4 * 1024 * 1024, keep: int = 1000) -> None:
+    """Append one line; once the file passes `limit` bytes, keep only its last `keep` lines (the viewer shows 1000)."""
+    with open(path, "a", encoding="utf-8") as f:
+        f.write(line + "\n")
+        size = f.tell()
+    if size > limit:
+        with open(path, encoding="utf-8") as f:
+            last = f.readlines()[-keep:]
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.writelines(last)
+        os.replace(tmp, path)  # readers never see half a file
+
+
+_log_file_warned = False
+
+
+def forget_call_log_if_off() -> None:
+    """With CALL_LOG off, remove the logged calls: they hold users' questions, and the viewer would keep showing them."""
+    if CALL_LOG_FILE and not CALL_LOG:
+        try:
+            os.remove(CALL_LOG_FILE)
+        except FileNotFoundError:
+            pass
+
+
 def logged(fn):
     """Log each call of a tool when CALL_LOG is set: start time, tool, arguments, duration, size of the answer."""
     @functools.wraps(fn)
@@ -154,7 +182,16 @@ def logged(fn):
             raise
         finally:
             entry["ms"] = round((time.perf_counter() - t0) * 1000)
-            print(json.dumps(entry, ensure_ascii=False, default=str), flush=True)
+            line = json.dumps(entry, ensure_ascii=False, default=str)
+            print(line, flush=True)
+            if CALL_LOG_FILE:
+                try:
+                    append_call_log(CALL_LOG_FILE, line)
+                except OSError as e:  # the call itself must not fail on logging; warn once
+                    global _log_file_warned
+                    if not _log_file_warned:
+                        _log_file_warned = True
+                        print(f"call log file {CALL_LOG_FILE} not writable: {e}", file=sys.stderr, flush=True)
     return wrapper
 
 
@@ -323,5 +360,6 @@ async def call_source_operation(dataset_id: str, operation_id: str, params: dict
 
 
 if __name__ == "__main__":
+    forget_call_log_if_off()
     mcp.run(transport="streamable-http", host="0.0.0.0", port=int(os.environ.get("PORT", "8800")),
             stateless_http=True)

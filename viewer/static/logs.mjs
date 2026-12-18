@@ -194,7 +194,7 @@ export function initLogs() {
     for (const key of groupNodes.keys()) if (!keepGroups.has(key)) groupNodes.delete(key);
     $('log-list').scrollTop = scrollTop;
     $('log-empty').hidden = calls.length > 0;
-    $('log-empty').textContent = data.calls.length ? 'No calls match these filters.' : 'No call entries yet. Import a connector log, or start the optional live collector with CALL_LOG enabled on the connector.';
+    $('log-empty').textContent = data.calls.length ? 'No calls match these filters.' : 'No call entries yet. Calls appear here when CALL_LOG=1 is set in dataspace/.env; or import a saved connector log.';
   }
   async function refresh() {
     if (loading || imported) return;
@@ -206,7 +206,7 @@ export function initLogs() {
       if (!response.ok) throw new Error(result.error || 'Log feed unavailable');
       if (current !== revision) return;
       data = result;
-      $('log-message').textContent = !result.configured ? 'Live feed is not configured. Import a saved log below, or follow the live-demo setup in viewer/README.md.' : result.waiting ? 'Waiting for the collector to create its snapshot.' : `Live snapshot · checked ${new Date().toLocaleTimeString()} · ${result.skipped} non-call or invalid lines skipped · ${result.omitted} older calls omitted`;
+      $('log-message').textContent = !result.configured ? 'Live feed is not configured (VIEWER_LOG_FILE is unset). Import a saved log below.' : result.waiting ? 'No calls logged yet. Call logging is on only with CALL_LOG=1 in dataspace/.env.' : `Live snapshot · checked ${new Date().toLocaleTimeString()} · ${result.skipped} non-call or invalid lines skipped · ${result.omitted} older calls omitted`;
       render();
     } catch (error) { if (current === revision) $('log-message').textContent = `${error.message}. Previously loaded calls are retained.`; }
     finally { loading = false; $('refresh-logs').disabled = false; }

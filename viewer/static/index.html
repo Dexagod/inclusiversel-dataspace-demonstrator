@@ -54,7 +54,7 @@
           <div class="context-body"><p class="eyebrow">RETURNED WITH EVERY SEARCH</p><p class="muted small" id="context-summary">Loading…</p><div id="context-text" class="context-text"></div></div>
         </details>
         <section id="results-section" class="results-section" hidden aria-labelledby="results-heading"><div class="section-heading"><div><p class="eyebrow">RETRIEVED EVIDENCE</p><h2 id="results-heading">Relevant passages</h2></div><span class="muted small" id="results-meta"></span></div><p class="muted small" id="results-query"></p><div id="search-message" role="status" aria-live="polite"></div><div id="search-results"></div></section>
-        <section class="panel document-panel" aria-labelledby="documents-heading"><div class="panel-heading"><div><p class="eyebrow">KNOWLEDGE COLLECTION</p><h2 id="documents-heading">Ingested documents <span class="count-label" id="document-count">—</span></h2><p class="muted small" id="document-summary">Loading document metadata…</p></div><label class="search-field"><span class="sr-only">Filter documents by title, topic or language</span><span aria-hidden="true">⌕</span><input id="document-search" type="search" placeholder="Find a document or topic…"></label></div><div id="document-list" class="document-list"></div><div id="document-empty" class="empty-state" hidden></div><div class="panel-footer"><span>Document inclusion does not imply that a provider's place API is connected.</span><span id="vocabulary-updated"></span></div></section>
+        <section class="panel document-panel" aria-labelledby="documents-heading"><div class="panel-heading"><div><p class="eyebrow">KNOWLEDGE COLLECTION</p><h2 id="documents-heading">Ingested documents <span class="count-label" id="document-count">—</span></h2><p class="muted small" id="document-summary">Loading document metadata…</p></div><label class="search-field"><span class="sr-only">Filter documents by title, topic or language</span><span aria-hidden="true">⌕</span><input id="document-search" type="search" placeholder="Find a document or topic…"></label></div><div id="document-admin" class="document-admin" hidden><button id="add-document-url" class="button secondary" type="button">Add by URL</button><button id="add-document-file" class="button secondary" type="button">Upload file</button><button id="edit-context" class="button secondary" type="button">Edit permanent context</button><div id="documents-message" role="status" aria-live="polite"></div></div><div id="document-list" class="document-list"></div><div id="document-empty" class="empty-state" hidden></div><div class="panel-footer"><span>Document inclusion does not imply that a provider's place API is connected.</span><span id="vocabulary-updated"></span></div></section>
       </section>
       <section id="catalogs-view" aria-labelledby="catalogs-heading" hidden>
         <div class="page-heading"><div><p class="eyebrow">ADMINISTRATION</p><h1 id="catalogs-heading">External catalogs</h1><p class="intro">Pilots' DCAT catalogs mirrored into the broker. Only metadata is copied; sources are called live.</p></div><button class="button primary" id="add-catalog" type="button">+ Add catalog</button></div>
@@ -73,6 +73,28 @@
     </main>
   </div>
   <dialog id="dataset-dialog" aria-labelledby="detail-title"><div class="dialog-top"><span class="eyebrow">DATASET REGISTRATION</span><button id="close-dialog" class="icon-button" aria-label="Close dataset details">×</button></div><div id="dataset-detail" aria-live="polite"></div></dialog>
+  <dialog id="document-dialog" aria-labelledby="document-form-title"><div class="dialog-top"><span class="eyebrow">VOCABULARY HUB</span><button id="close-document-dialog" class="icon-button" type="button" aria-label="Close document form">×</button></div>
+    <h2 id="document-form-title">Add document</h2>
+    <form id="document-form" class="catalog-form">
+      <label id="document-url-field">Web page or online document URL<input name="url" type="url" placeholder="https://example.org/guidelines"></label>
+      <label id="document-file-field">File <span class="muted small">(PDF, Word, PowerPoint, Excel, HTML, Markdown, text; at most 50 MB)</span><input name="file" type="file"></label>
+      <label>Title <span class="muted small">(optional: the document's own title otherwise)</span><input name="title"></label>
+      <label>Language <span class="muted small">(optional, two letters, e.g. nl)</span><input name="language" pattern="[a-z]{2}"></label>
+      <label>Topics <span class="muted small">(optional, comma separated)</span><input name="tags"></label>
+      <label>Licence <span class="muted small">(optional: licence URL or permission note)</span><input name="licence"></label>
+      <label>Summary <span class="muted small">(optional: a few sentences on what it is about)</span><textarea name="summary" rows="3"></textarea></label>
+      <div id="document-form-message" role="status" aria-live="polite"></div>
+      <button class="button primary" type="submit">Add</button>
+    </form>
+  </dialog>
+  <dialog id="context-dialog" aria-labelledby="context-form-title"><div class="dialog-top"><span class="eyebrow">VOCABULARY HUB</span><button id="close-context-dialog" class="icon-button" type="button" aria-label="Close context editor">×</button></div>
+    <h2 id="context-form-title">Permanent context</h2>
+    <form id="context-form" class="catalog-form">
+      <label>Returned with every vocabulary search (Markdown, at most 20,000 characters)<textarea name="text" rows="16" maxlength="20000"></textarea></label>
+      <div id="context-form-message" role="status" aria-live="polite"></div>
+      <button class="button primary" type="submit">Save</button>
+    </form>
+  </dialog>
   <dialog id="catalog-dialog" aria-labelledby="catalog-form-title"><div class="dialog-top"><span class="eyebrow">EXTERNAL CATALOG</span><button id="close-catalog-dialog" class="icon-button" type="button" aria-label="Close catalog form">×</button></div>
     <h2 id="catalog-form-title">Add catalog</h2>
     <form id="catalog-form" class="catalog-form">

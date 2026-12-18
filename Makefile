@@ -60,7 +60,7 @@ update:          ## git pull, rebuild what changed, and load the content set aga
 	git pull
 	$(MAKE) start
 
-reset-knowledge: ## empty the vocabulary hub and load the documents of the content set again
+reset-knowledge: ## remove the seeded hub documents (admins' stay) and load the documents of the content set again
 	$(SEED) clear-knowledge
 	$(MAKE) $(MODE)
 

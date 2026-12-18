@@ -49,7 +49,7 @@ def read_snapshot(path):
         with open(path, 'rb') as stream:
             data = stream.read(MAX_BYTES + 1)
         if len(data) > MAX_BYTES:
-            raise ValueError('Log snapshot exceeds 8 MiB; restart the collector with a smaller tail.')
+            raise ValueError('Log snapshot exceeds 8 MiB; the connector keeps it below 4 MiB, so check CALL_LOG_FILE.')
         return {'configured': True, **parse_logs(data.decode('utf-8'))}
     except FileNotFoundError:
         return {'configured': True, 'calls': [], 'skipped': 0, 'omitted': 0, 'waiting': True}

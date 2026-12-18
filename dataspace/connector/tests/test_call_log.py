@@ -99,3 +99,51 @@ def test_replay_rejects_unknown_tools_and_invalid_arguments(monkeypatch):
     assert asyncio.run(server.replay_call(request_for({'tool': [], 'args': {}}))).status_code == 400
     # Required arguments are validated by the same SDK path as MCP requests.
     assert asyncio.run(server.replay_call(request_for({'tool': 'call_source_operation', 'args': {}}))).status_code == 502
+
+
+def _call(monkeypatch, tmp_path, path):
+    monkeypatch.setattr(server, "CALL_LOG", True)
+    monkeypatch.setattr(server, "CALL_LOG_FILE", str(path))
+
+    @server.logged
+    async def catalog_search(query: str = "") -> dict:
+        return {"results": []}
+
+    return asyncio.run(catalog_search(query="lifts"))
+
+
+def test_logged_appends_to_file(monkeypatch, tmp_path, capsys):
+    path = tmp_path / "calls.jsonl"
+    _call(monkeypatch, tmp_path, path)
+    _call(monkeypatch, tmp_path, path)
+    lines = path.read_text().splitlines()
+    assert len(lines) == 2
+    entry = json.loads(lines[0])
+    assert entry["call_log"] == 1 and entry["tool"] == "catalog_search" and entry["start"] and entry["ms"] >= 0
+    assert capsys.readouterr().out.count("call_log") == 2  # stdout keeps working (make calls)
+
+
+def test_file_trimmed_to_last_lines(tmp_path):
+    path = tmp_path / "calls.jsonl"
+    for i in range(5):
+        server.append_call_log(str(path), json.dumps({"n": i}), limit=30, keep=2)
+    assert [json.loads(line)["n"] for line in path.read_text().splitlines()][-1] == 4
+    assert len(path.read_text().splitlines()) <= 3
+
+
+def test_unwritable_file_does_not_break_the_call(monkeypatch, tmp_path, capsys):
+    assert _call(monkeypatch, tmp_path, tmp_path) == {"results": []}  # a directory: cannot be appended to
+    assert "call_log" in capsys.readouterr().out
+
+
+def test_switching_off_forgets_logged_questions(monkeypatch, tmp_path):
+    path = tmp_path / "calls.jsonl"
+    path.write_text('{"call_log": 1}\n')
+    monkeypatch.setattr(server, "CALL_LOG_FILE", str(path))
+    monkeypatch.setattr(server, "CALL_LOG", True)
+    server.forget_call_log_if_off()
+    assert path.exists()  # on: kept across restarts
+    monkeypatch.setattr(server, "CALL_LOG", False)
+    server.forget_call_log_if_off()
+    assert not path.exists()
+    server.forget_call_log_if_off()  # nothing to remove: no error

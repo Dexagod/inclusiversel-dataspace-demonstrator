@@ -9,6 +9,9 @@ services:
       CONNECTOR_URL: http://connector:8800
       AUTH_PUBLIC_URL: ${AUTH_PUBLIC_URL:-http://localhost:8080/auth}
       VIEWER_PUBLIC_URL: ${VIEWER_PUBLIC_URL:-http://localhost:8090}
+      VIEWER_LOG_FILE: /logs/calls.jsonl  # written by the connector when CALL_LOG=1 in dataspace/.env
+    volumes:
+      - call-logs:/logs:ro
     networks:
       - dataspace
     read_only: true
@@ -50,6 +53,10 @@ services:
     read_only: true
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
+volumes:
+  call-logs:
+    external: true
+    name: accessibility-dataspace-call-logs  # made by the data space's Compose project (make -C dataspace up)
 networks:
   dataspace:
     external: true

@@ -33,7 +33,7 @@ The `Makefile` in this folder wraps the everyday commands; `make help` lists the
 | `make mobility-off`, `make mobility-on` | remove the datasets of the `belgium-mobility` and `france-mobility` sub-catalogs (transport, parking) from the catalog, or register them again |
 | `make restart` / `make stop` | restart or stop every container; registrations, documents and caches stay on their volumes |
 | `make update` | `git pull`, rebuild what changed, load the content set again |
-| `make reset-knowledge`, `make reset-catalog`, `make reset` | empty the vocabulary hub, the catalog or both, and load the content set again |
+| `make reset-knowledge`, `make reset-catalog`, `make reset` | empty the vocabulary hub (documents admins added in the viewer stay), the catalog or both, and load the content set again |
 | `make status` | what runs and what it holds (datasets, private ones among them, documents, restricted ones) |
 | `make calls` | the connector's tool calls, when `CALL_LOG=1` ([Logging tool calls](dataspace/README.md#logging-tool-calls)) |
 | `make test` | offline tests of every component |

@@ -8,7 +8,8 @@
   python seed.py knowledge   only the documents, all of them (as in full), and permanent-context.md as the hub's
                              permanent context; needs internet for `url:` entries, `file:` entries are uploaded
   python seed.py clear-catalog     remove every dataset from the catalog
-  python seed.py clear-knowledge   remove every document from the vocabulary hub
+  python seed.py clear-knowledge   remove the documents this script added to the vocabulary hub (documents
+                                   that admins added in the viewer stay)
   python seed.py status            what the catalog, hub, connector and viewer hold and whether they answer
 
 Running public after full (or the other way round) switches a running data space between the two.
@@ -29,6 +30,7 @@ HERE = Path(__file__).parent
 CATALOG = os.environ.get("CATALOG_URL", "http://localhost:8001").rstrip("/")
 VOCHUB = os.environ.get("VOCHUB_URL", "http://localhost:8002").rstrip("/")
 RESTRICTED = "licence-restricted"
+SEEDER = "service-account-seeder"  # added_by of what this script adds (Keycloak client 'seeder')
 MOBILITY = os.environ.get("MOBILITY", "on").lower() not in {"off", "0", "false", "no"}
 
 
@@ -36,7 +38,7 @@ _auth: dict = {}
 
 
 def admin() -> dict:
-    """Authorization header for catalog writes; refetched after 4 minutes, as Keycloak's tokens last 5."""
+    """Authorization header for catalog and hub writes; refetched after 4 minutes, as Keycloak's tokens last 5."""
     if time.monotonic() - _auth.get("at", float("-inf")) > 240:
         _auth.update(at=time.monotonic(), headers={"Authorization": f"Bearer {seeder_token()}"})
     return _auth["headers"]
@@ -61,13 +63,14 @@ def register(public: bool = False) -> int:
 
 
 def knowledge(public: bool = False) -> int:
-    r = httpx.put(f"{VOCHUB}/context", json={"text": (HERE / "permanent-context.md").read_text(encoding="utf-8")}, timeout=30)
+    r = httpx.put(f"{VOCHUB}/context", json={"text": (HERE / "permanent-context.md").read_text(encoding="utf-8")},
+                  headers=admin(), timeout=30)
     print(f"{'+' if r.is_success else '!'} {r.status_code} permanent context" + ("" if r.is_success else f": {r.text[:200]}"))
     failed = 0 if r.is_success else 1
     if public:  # remove what an earlier full run added
         for d in httpx.get(f"{VOCHUB}/documents", timeout=30).json():
             if RESTRICTED in (d.get("tags") or []):
-                r = httpx.delete(f"{VOCHUB}/documents/{d['doc_id']}", timeout=30)
+                r = httpx.delete(f"{VOCHUB}/documents/{d['doc_id']}", headers=admin(), timeout=30)
                 print(f"- {r.status_code} {d['title']} ({RESTRICTED}: removed)")
                 failed += not r.is_success
     present = httpx.get(f"{VOCHUB}/documents", timeout=30).json()
@@ -76,7 +79,7 @@ def knowledge(public: bool = False) -> int:
             continue
         r = ingest(entry)
         if r.is_success and too_short(r.json(), entry, present):
-            httpx.delete(f"{VOCHUB}/documents/{r.json()['doc_id']}", timeout=30)
+            httpx.delete(f"{VOCHUB}/documents/{r.json()['doc_id']}", headers=admin(), timeout=30)
             r = ingest(entry)  # some sites now and then serve only a loading screen; one more try
         if r.is_success:
             d = r.json()
@@ -92,12 +95,13 @@ def ingest(entry: dict) -> httpx.Response:
     if "file" in entry:  # a local file, path relative to this folder
         meta = {k: ",".join(v) if isinstance(v, list) else v for k, v in entry.items() if k != "file" and v}
         path = HERE / entry["file"]
-        return httpx.post(f"{VOCHUB}/documents", files={"file": (path.name, path.read_bytes())}, data=meta, timeout=600)
-    return httpx.post(f"{VOCHUB}/documents/url", json=entry, timeout=600)
+        return httpx.post(f"{VOCHUB}/documents", files={"file": (path.name, path.read_bytes())}, data=meta,
+                          headers=admin(), timeout=600)
+    return httpx.post(f"{VOCHUB}/documents/url", json=entry, headers=admin(), timeout=600)
 
 
 def earlier_versions(new: dict, entry: dict, present: list[dict]) -> list[dict]:
-    return [d for d in present if d["doc_id"] != new["doc_id"] and (
+    return [d for d in present if d["doc_id"] != new["doc_id"] and seeded(d) and (  # never a person's document
         (entry.get("url") and d.get("url") == entry["url"]) or (entry.get("file") and d.get("title") == new["title"]))]
 
 
@@ -122,7 +126,7 @@ def keep_one_version(new: dict, entry: dict, present: list[dict]) -> int:
     else:
         drop = same
     for d in drop:
-        httpx.delete(f"{VOCHUB}/documents/{d['doc_id']}", timeout=30)
+        httpx.delete(f"{VOCHUB}/documents/{d['doc_id']}", headers=admin(), timeout=30)
     return 0  # a warning, not a failure: the hub still holds a good version
 
 
@@ -135,10 +139,19 @@ def clear_catalog() -> int:
     return failed
 
 
+def seeded(doc: dict) -> bool:
+    """Added by this script (or before the hub recorded who added what)."""
+    return not doc.get("added_by") or doc["added_by"] == SEEDER
+
+
 def clear_knowledge() -> int:
     failed = 0
-    for d in httpx.get(f"{VOCHUB}/documents", timeout=30).json():
-        r = httpx.delete(f"{VOCHUB}/documents/{d['doc_id']}", timeout=30)
+    docs = httpx.get(f"{VOCHUB}/documents", timeout=30).json()
+    kept = sum(not seeded(d) for d in docs)
+    if kept:
+        print(f"= kept {kept} documents added by people in the viewer; remove those in the viewer")
+    for d in filter(seeded, docs):
+        r = httpx.delete(f"{VOCHUB}/documents/{d['doc_id']}", headers=admin(), timeout=30)
         print(f"- {r.status_code} {d['title']}")
         failed += not r.is_success
     return failed

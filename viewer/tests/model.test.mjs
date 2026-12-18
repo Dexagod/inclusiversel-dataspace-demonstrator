@@ -58,3 +58,10 @@ test('intervals in words', () => {
   assert.equal(everyLabel(90), '90 min');
   assert.equal(everyLabel(120), '2 h');
 });
+
+import {documentMeta} from '../static/model.mjs';
+
+test('documentMeta trims, drops empty fields and splits tags', () => {
+  assert.deepEqual(documentMeta({title: ' A ', tags: 'x, y,', language: '', summary: '  '}), {title: 'A', tags: ['x', 'y']});
+  assert.deepEqual(documentMeta({url: 'https://example.org/'}), {url: 'https://example.org/'});
+});

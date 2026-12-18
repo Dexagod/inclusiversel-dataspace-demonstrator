@@ -1,5 +1,5 @@
 import {initLogs} from './logs.mjs';
-import {list, safeURL, filterDatasets, filterDocuments, searchParams, isAdmin, syncLabel, everyLabel} from './model.mjs';
+import {list, safeURL, filterDatasets, filterDocuments, searchParams, isAdmin, syncLabel, everyLabel, documentMeta} from './model.mjs';
 import {renderMarkdown} from './markdown.mjs';
 
 const $ = id => document.getElementById(id);
@@ -193,13 +193,13 @@ function renderDocuments() {
     return el('article', {class: 'document-row'},
       el('span', {class: 'document-icon', 'aria-hidden': 'true', text: '▤'}),
       el('div', {class: 'document-content'}, el('h3', {}, externalLink(d.url, d.title || 'Untitled document')),
-        el('p', {class: 'muted small', text: `${d.kind || 'Document'} · ${d.language ? language(d.language) : 'Language not specified'} · ${d.chunks ?? 'Unknown'} passages · Ingested ${date(d.ingested_at)}`}),
+        el('p', {class: 'muted small', text: `${d.kind || 'Document'} · ${d.language ? language(d.language) : 'Language not specified'} · ${d.chunks ?? 'Unknown'} passages · Ingested ${date(d.ingested_at)}${d.added_by ? ` by ${d.added_by}` : ''}`}),
         el('div', {class: 'tags'}, ...tags(d.tags)),
         el('p', {class: 'document-licence small'}, 'Licence: ', d.licence ? externalLink(d.licence) : 'Not provided')),
-      topicButton);
+      topicButton, state.admin ? removeDocumentButton(d) : null);
   }));
   $('document-empty').hidden = filtered.length > 0;
-  $('document-empty').textContent = !state.documentsReady ? 'Document metadata is not available. Check the service connection and refresh.' : !state.documents.length ? 'No documents have been ingested yet. Run make -C sources knowledge to load the public knowledge collection.' : 'No documents match this search.';
+  $('document-empty').textContent = !state.documentsReady ? 'Document metadata is not available. Check the service connection and refresh.' : !state.documents.length ? (state.admin ? 'No documents yet. Add one with Add by URL or Upload file, or run make knowledge to load the standard collection.' : 'No documents have been ingested yet.') : 'No documents match this search.';
 }
 
 async function loadVocabulary() {
@@ -265,13 +265,16 @@ async function search(event) {
   }
 }
 
-// External catalogs (admin): every change goes through the viewer to the catalog, which checks the admin role itself.
+// Admin changes (external catalogs, hub documents) go through the viewer to the service, which checks the role itself.
+// A FormData body is a file upload: the browser sets the multipart type. The hub may take minutes to embed a document.
 async function send(method, path, body) {
-  const response = await fetch(path, {method, headers: {'Content-Type': 'application/json'},
-    body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(130000)});
+  const form = body instanceof FormData;
+  const response = await fetch(path, {method, headers: form || body === undefined ? {} : {'Content-Type': 'application/json'},
+    body: body === undefined || form ? body : JSON.stringify(body),
+    signal: AbortSignal.timeout(path.startsWith('api/vochub/') ? 310000 : 130000)});
   if (response.status === 204) return null;
   let data;
-  try { data = await response.json(); } catch { throw new Error('The catalog returned an unreadable response.'); }
+  try { data = await response.json(); } catch { throw new Error('The service returned an unreadable response.'); }
   if (!response.ok) throw new Error(data.error || `Request failed (HTTP ${response.status}).`);
   return data;
 }
@@ -341,6 +344,74 @@ async function saveCatalog(event) {
   } catch (error) { message('catalog-form-message', errorText(error), 'error'); }
 }
 
+// Hub documents (admin)
+function removeDocumentButton(d) {
+  const button = el('button', {class: 'text-button', type: 'button', text: 'Remove', 'aria-label': `Remove ${d.title || 'this document'} from the hub`});
+  button.addEventListener('click', async () => {
+    if (!confirm(`Remove "${d.title || 'this document'}" from the vocabulary hub? Agents will no longer find its passages.`)) return;
+    button.disabled = true;
+    message('documents-message', `Removing ${d.title || 'the document'}…`);
+    try { await send('DELETE', `api/vochub/documents/${d.doc_id}`); message('documents-message', `${d.title || 'The document'} removed.`); await loadVocabulary(); }
+    catch (error) { message('documents-message', errorText(error), 'error'); button.disabled = false; }
+  });
+  return button;
+}
+
+function openDocumentForm(mode) {
+  const form = $('document-form');
+  form.reset();
+  form.dataset.mode = mode;
+  $('document-form-title').textContent = mode === 'file' ? 'Upload file' : 'Add by URL';
+  $('document-url-field').hidden = mode === 'file';
+  $('document-file-field').hidden = mode !== 'file';
+  form.elements.url.required = mode !== 'file';
+  form.elements.file.required = mode === 'file';
+  message('document-form-message');
+  $('document-dialog').showModal();
+}
+
+async function saveDocument(event) {
+  event.preventDefault();
+  const form = event.target, upload = form.dataset.mode === 'file';
+  const meta = documentMeta(Object.fromEntries(['title', 'language', 'tags', 'licence', 'summary'].map(n => [n, form.elements[n].value])));
+  let body;
+  if (upload) {
+    const file = form.elements.file.files[0];
+    if (file.size > 50 * 1024 * 1024) return message('document-form-message', 'The file must be at most 50 MB.', 'error');
+    body = new FormData();
+    body.append('file', file);
+    for (const [key, value] of Object.entries(meta)) body.append(key, Array.isArray(value) ? value.join(',') : value);
+  } else body = {...meta, url: form.elements.url.value.trim()};
+  form.querySelector('button[type=submit]').disabled = true;
+  message('document-form-message', 'Adding… reading and indexing a long document can take a few minutes.');
+  try {
+    const doc = await send('POST', upload ? 'api/vochub/documents' : 'api/vochub/documents/url', body);
+    $('document-dialog').close();
+    message('documents-message', doc.duplicate ? `Already in the hub: ${doc.title}.` : `Added ${doc.title} (${doc.chunks} passages).`);
+    await loadVocabulary();
+  } catch (error) { message('document-form-message', errorText(error), 'error'); }
+  finally { form.querySelector('button[type=submit]').disabled = false; }
+}
+
+async function openContextForm() {
+  const form = $('context-form');
+  message('context-form-message', 'Loading…');
+  $('context-dialog').showModal();
+  try { form.elements.text.value = (await api('api/vochub/context')).text || ''; message('context-form-message'); }
+  catch (error) { message('context-form-message', errorText(error), 'error'); }
+}
+
+async function saveContext(event) {
+  event.preventDefault();
+  message('context-form-message', 'Saving…');
+  try {
+    await send('PUT', 'api/vochub/context', {text: event.target.elements.text.value});
+    $('context-dialog').close();
+    message('documents-message', 'Permanent context saved.');
+    await loadVocabulary();
+  } catch (error) { message('context-form-message', errorText(error), 'error'); }
+}
+
 function navigate() {
   const allowed = ['#vocabulary', '#logs', ...(state.admin ? ['#catalogs'] : [])];
   const selected = allowed.includes(location.hash) ? location.hash.slice(1) : 'catalog';
@@ -375,11 +446,20 @@ window.addEventListener('hashchange', navigate);
 $('add-catalog').addEventListener('click', () => openCatalogForm(null));
 $('close-catalog-dialog').addEventListener('click', () => $('catalog-dialog').close());
 $('catalog-form').addEventListener('submit', saveCatalog);
+$('add-document-url').addEventListener('click', () => openDocumentForm('url'));
+$('add-document-file').addEventListener('click', () => openDocumentForm('file'));
+$('edit-context').addEventListener('click', openContextForm);
+$('close-document-dialog').addEventListener('click', () => $('document-dialog').close());
+$('close-context-dialog').addEventListener('click', () => $('context-dialog').close());
+$('document-form').addEventListener('submit', saveDocument);
+$('context-form').addEventListener('submit', saveContext);
 api('api/me').then(me => {
   if (me.logout_url) $('logout').href = me.logout_url;
   if (me.user) { $('user-name').textContent = `Signed in as ${me.user}`; $('user-name').hidden = false; }
   state.admin = isAdmin(me);
   $('nav-catalogs').hidden = !state.admin;
+  $('document-admin').hidden = !state.admin;
+  renderDocuments();
   if (state.admin && location.hash === '#catalogs') navigate();
 }).catch(() => {});
 navigate(); renderMetrics(); initLogs();

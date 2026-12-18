@@ -82,16 +82,24 @@ def proxy_route(target):
 
 
 CATALOG_ID = r"[a-z0-9][a-z0-9-]{1,30}"
-WRITES = [("POST", r"/external-catalogs"), ("PATCH", rf"/external-catalogs/{CATALOG_ID}"),
-          ("DELETE", rf"/external-catalogs/{CATALOG_ID}"), ("POST", rf"/external-catalogs/{CATALOG_ID}/sync")]
+DOC_ID = r"[0-9a-f]{16}"
+# The few writes the viewer passes on: the admins' Catalogs tab and document management.
+WRITES = [("POST", "catalog", r"/external-catalogs"), ("PATCH", "catalog", rf"/external-catalogs/{CATALOG_ID}"),
+          ("DELETE", "catalog", rf"/external-catalogs/{CATALOG_ID}"),
+          ("POST", "catalog", rf"/external-catalogs/{CATALOG_ID}/sync"),
+          ("POST", "vochub", r"/documents"), ("POST", "vochub", r"/documents/url"),
+          ("DELETE", "vochub", rf"/documents/{DOC_ID}"), ("PUT", "vochub", r"/context")]
+UPLOAD = ("POST", "vochub", "/documents")  # the one write that carries a file (multipart), not JSON
+MAX_UPLOAD = 51 * 1024 * 1024  # the hub's 50 MB file limit plus room for the form fields
+SERVICE_NAMES = {"catalog": "catalog", "vochub": "vocabulary hub"}
 
 
 def write_route(method, target):
-    """The catalog path for one of the few writes the viewer passes on (managing external catalogs); else LookupError.
-    The catalog authorizes every write itself, with the user's token."""
-    match = re.fullmatch(r"/api/catalog(/[a-z0-9/-]+)", target)
-    if match and any(method == m and re.fullmatch(p, match.group(1)) for m, p in WRITES):
-        return match.group(1)
+    """(service, path) for one of the writes the viewer passes on; else LookupError.
+    The service authorizes every write itself, with the user's token."""
+    match = re.fullmatch(r"/api/(catalog|vochub)(/[a-z0-9/-]+)", target)
+    if match and any((method, match.group(1)) == (m, s) and re.fullmatch(p, match.group(2)) for m, s, p in WRITES):
+        return match.group(1), match.group(2)
     raise LookupError("This write is not available in the viewer")
 
 
@@ -147,7 +155,7 @@ def make_handler(catalog_url, vochub_url, timeout=45, log_file=None, connector_u
                 try:
                     self.respond(200, json.dumps(read_snapshot(log_file)).encode())
                 except (OSError, ValueError, UnicodeError):
-                    self.error(502, 'Cannot read the log snapshot. Check the collector and its file permissions or size.')
+                    self.error(502, 'Cannot read the call log. Check the call-logs volume and its file permissions.')
                 return
             if not parsed.scheme and not parsed.netloc and parsed.path in ASSETS:
                 name, kind = ASSETS[parsed.path]
@@ -202,11 +210,13 @@ def make_handler(catalog_url, vochub_url, timeout=45, log_file=None, connector_u
             return (self.headers.get('Sec-Fetch-Site') == 'cross-site'
                     or bool(origin and urlsplit(origin).netloc != self.headers.get('Host')))
 
-        def catalog_write(self):
+        def service_write(self):
             try:
-                path = write_route(self.command, self.path)
+                service, path = write_route(self.command, self.path)
             except LookupError:
                 return self.readonly()
+            name = SERVICE_NAMES[service]
+            upload = (self.command, service, path) == UPLOAD
             if self.cross_site():
                 return self.error(403, 'Changes must come from this viewer')
             try:
@@ -215,23 +225,25 @@ def make_handler(catalog_url, vochub_url, timeout=45, log_file=None, connector_u
                 length = -1
             if length < 0:
                 return self.error(400, 'Invalid Content-Length')
-            if length and self.headers.get('Content-Type', '').split(';')[0] != 'application/json':
-                return self.error(415, 'JSON required')
-            if length > 65536:
-                return self.error(413, 'Request must be at most 64 KiB')
+            kind = self.headers.get('Content-Type', '')
+            if length and kind.split(';')[0] != ('multipart/form-data' if upload else 'application/json'):
+                return self.error(415, 'A file upload (multipart form) required' if upload else 'JSON required')
+            if length > (MAX_UPLOAD if upload else 65536):
+                return self.error(413, 'The file must be at most 50 MB' if upload else 'Request must be at most 64 KiB')
             body = self.rfile.read(length) if length else None
             headers = {'User-Agent': USER_AGENT, 'Accept': 'application/json'}
             if body is not None:
-                headers['Content-Type'] = 'application/json'
-            token = self.headers.get('X-Forwarded-Access-Token')  # set by oauth2-proxy; the catalog checks it
+                headers['Content-Type'] = kind  # for an upload: multipart with its boundary, passed on unchanged
+            token = self.headers.get('X-Forwarded-Access-Token')  # set by oauth2-proxy; the service checks it
             if token:
                 headers['Authorization'] = 'Bearer ' + token
             try:
-                req = Request(upstreams['catalog'] + path, data=body, method=self.command, headers=headers)
-                with opener.open(req, timeout=120) as response:  # a sync fetches every listed OpenAPI document
+                req = Request(upstreams[service] + path, data=body, method=self.command, headers=headers)
+                # a catalog sync fetches every listed OpenAPI document; the hub embeds a whole document
+                with opener.open(req, timeout=300 if service == 'vochub' else 120) as response:
                     raw = response.read(MAX_RESPONSE + 1)
                     if len(raw) > MAX_RESPONSE:
-                        return self.error(502, 'Catalog response is too large to display')
+                        return self.error(502, f'The {name} response is too large to display')
                     self.respond(response.status, raw)
             except HTTPError as exc:
                 try:
@@ -242,16 +254,16 @@ def make_handler(catalog_url, vochub_url, timeout=45, log_file=None, connector_u
                 if isinstance(detail, list):  # FastAPI validation errors
                     detail = '; '.join(f"{'.'.join(map(str, d.get('loc', [])[1:]))}: {d.get('msg')}" for d in detail)
                 if 400 <= exc.code < 500:
-                    return self.error(exc.code, str(detail or f'The catalog refused the change (HTTP {exc.code})'))
-                self.error(502, f'The catalog returned HTTP {exc.code}')
+                    return self.error(exc.code, str(detail or f'The {name} refused the change (HTTP {exc.code})'))
+                self.error(502, f'The {name} returned HTTP {exc.code}')
             except (TimeoutError, socket.timeout):
-                self.error(504, 'The catalog took too long; the change may still complete. Refresh to check.')
+                self.error(504, f'The {name} took too long; the change may still complete. Refresh to check.')
             except (URLError, OSError):
-                self.error(502, 'Cannot reach the catalog service')
+                self.error(502, f'Cannot reach the {name} service')
 
         def do_POST(self):
-            if self.path.startswith('/api/catalog/'):
-                return self.catalog_write()
+            if self.path.startswith(('/api/catalog/', '/api/vochub/')):
+                return self.service_write()
             if self.path != '/api/logs/replay':
                 return self.readonly()
             if self.cross_site():
@@ -295,8 +307,8 @@ def make_handler(catalog_url, vochub_url, timeout=45, log_file=None, connector_u
             except (URLError, OSError):
                 self.error(502, 'Cannot reach the connector for replay; check CONNECTOR_URL')
 
-        do_PATCH = do_DELETE = catalog_write
-        do_PUT = do_OPTIONS = readonly
+        do_PATCH = do_DELETE = do_PUT = service_write
+        do_OPTIONS = readonly
 
     return Handler
 

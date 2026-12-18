@@ -110,15 +110,17 @@ async def main():
     check("endpointDescription" in httpx.get(f"{CATALOG}/catalog").text, "catalog exports DCAT with endpointDescription")
 
     # Fictional test document: searched only within its own tag, and always removed again.
-    r = httpx.post(f"{VOCHUB}/documents", files={"file": ("e2e-levels.md", DOC, "text/markdown")},
-                   data={"language": "en", "tags": "e2e-test"}, timeout=60)
+    hub_admin = {"Authorization": f"Bearer {seeder_token()}"}
+    upload = {"files": {"file": ("e2e-levels.md", DOC, "text/markdown")}, "data": {"language": "en", "tags": "e2e-test"}}
+    check(httpx.post(f"{VOCHUB}/documents", **upload, timeout=60).status_code == 401, "vochub refuses an upload without a token")
+    r = httpx.post(f"{VOCHUB}/documents", **upload, headers=hub_admin, timeout=60)
     check(r.status_code == 201, f"vochub ingests a Markdown file ({r.status_code})")
     try:
         hits = httpx.get(f"{VOCHUB}/search",
                          params={"q": "Que signifie un pictogramme vert ?", "k": 1, "tag": "e2e-test"}).json()
         check(hits and hits[0]["heading"].endswith("Level A"), "French question finds the English 'Level A' passage")
     finally:
-        httpx.delete(f"{VOCHUB}/documents/{r.json()['doc_id']}")
+        httpx.delete(f"{VOCHUB}/documents/{r.json()['doc_id']}", headers=hub_admin)
     left = [d for d in httpx.get(f"{VOCHUB}/documents").json() if "e2e-test" in d["tags"]]
     check(not left, "the test document is removed from vochub again")
 

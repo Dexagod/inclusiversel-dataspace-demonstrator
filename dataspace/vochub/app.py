@@ -1,18 +1,23 @@
 """Vocabulary hub: ingest domain documents and web pages, return cited passages. Retrieval only, no LLM."""
 
+import asyncio
 import hashlib
+import ipaddress
 import os
+import socket
 import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import urljoin, urlsplit
 
 import httpx
-from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, UploadFile
 from fastembed import SparseTextEmbedding, TextEmbedding
 from pydantic import AnyHttpUrl, BaseModel, Field
 from qdrant_client import QdrantClient, models
 
+from auth import require_admin
 from extract import chunk, extract
 
 QDRANT_URL = os.environ.get("QDRANT_URL", "http://localhost:6333")
@@ -67,7 +72,7 @@ def ingest(data: bytes, content_type: str, name: str, meta: dict) -> dict:
     qdrant: QdrantClient = state["qdrant"]
     doc = {"doc_id": doc_id, "title": meta.get("title") or ex.title or name or meta.get("url"), "url": meta.get("url"),
            "kind": ex.kind, "language": meta.get("language"), "tags": meta.get("tags") or [],
-           "licence": meta.get("licence"), "summary": summary, "ingested_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+           "licence": meta.get("licence"), "summary": summary, "added_by": meta.get("added_by"), "ingested_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
            "chunks": len(chunks)}
     if qdrant.count(COLLECTION, count_filter=_doc_filter(doc_id), exact=True).count:
         return {**doc, "duplicate": True}
@@ -82,6 +87,55 @@ def ingest(data: bytes, content_type: str, name: str, meta: dict) -> dict:
                            payload={**doc, **c, "chunk_index": i})
         for i, (c, d, b) in enumerate(zip(chunks, dense, sparse))])
     return {**doc, "duplicate": False}
+
+
+MAX_REDIRECTS = 3
+FETCH_SECONDS = 30
+
+
+def resolve(host: str) -> list[str]:
+    return [info[4][0] for info in socket.getaddrinfo(host, None)]
+
+
+def check_public(url: str) -> None:
+    """Raise ValueError unless url is http(s) and its host resolves only to public addresses (rule of the catalog's
+    mirror, copied: the services share no code)."""
+    parts = urlsplit(url)
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        raise ValueError(f"{url!r} is not an http(s) URL with a host")
+    host = parts.hostname.lower()
+    try:
+        addresses = resolve(host)
+    except OSError as e:
+        raise ValueError(f"{host} does not resolve") from e
+    if not addresses or any(not ipaddress.ip_address(a.split("%")[0]).is_global for a in addresses):
+        raise ValueError(f"{host} must resolve to public addresses only")  # no internal addresses in the reason
+
+
+async def fetch_public(url: str, transport: httpx.AsyncBaseTransport | None = None) -> httpx.Response:
+    """GET url, checking the address of every redirect hop; ValueError with a readable reason on any refusal."""
+    async def run():
+        nonlocal url
+        async with httpx.AsyncClient(timeout=FETCH_SECONDS, follow_redirects=False, transport=transport,
+                                     headers={"user-agent": USER_AGENT}) as c:
+            for _ in range(MAX_REDIRECTS + 1):
+                # shortcut: httpx resolves the name again after this check (DNS rebinding); pin the checked address
+                # in a custom transport if admins add URLs from hosts they do not trust
+                await asyncio.to_thread(check_public, url)
+                r = await c.get(url)
+                if not r.is_redirect:
+                    return r
+                url = urljoin(url, r.headers["location"])
+        raise ValueError(f"more than {MAX_REDIRECTS} redirects")
+    try:
+        return await asyncio.wait_for(run(), FETCH_SECONDS)
+    except asyncio.TimeoutError as e:
+        raise ValueError(f"{url} took too long (over {FETCH_SECONDS} s)") from e
+
+
+def _who(claims: dict) -> str | None:
+    """Who adds a document: the account name, or the client id for a client's own token (the seeder)."""
+    return claims.get("preferred_username") or claims.get("azp")
 
 
 def _tags(raw: str | None) -> list[str]:
@@ -100,13 +154,15 @@ async def upload(file: UploadFile = File(...), title: str | None = Form(None), u
                  tags: str | None = Form(None, description="Comma separated"),
                  licence: str | None = Form(None, description="Licence URL or permission note"),
                  summary: str | None = Form(None, description="A few sentences on what the document is about; "
-                                                              "default: the document's own description, if any")):
+                                                              "default: the document's own description, if any"),
+                 claims: dict = Depends(require_admin)):
     data = await file.read(MAX_BYTES + 1)
     if len(data) > MAX_BYTES:
         raise HTTPException(413, "file larger than 50 MB")
-    return ingest(data, file.content_type or "", file.filename or "",
+    return await asyncio.to_thread(ingest,  # embedding takes long: keep searches answered meanwhile
+                                   data, file.content_type or "", file.filename or "",
                   {"title": title, "url": url, "language": language, "tags": _tags(tags), "licence": licence,
-                   "summary": summary})
+                   "summary": summary, "added_by": _who(claims)})
 
 
 class UrlIn(BaseModel):
@@ -121,18 +177,20 @@ class UrlIn(BaseModel):
 
 @app.post("/documents/url", status_code=201, operation_id="ingest_url",
           summary="Fetch a web page or an online document and ingest it")
-async def from_url(body: UrlIn):
+async def from_url(body: UrlIn, claims: dict = Depends(require_admin)):
     url = str(body.url)
     try:
-        async with httpx.AsyncClient(timeout=30, follow_redirects=True, headers={"user-agent": USER_AGENT}) as c:
-            r = await c.get(url)
-            r.raise_for_status()
-    except httpx.HTTPError as e:
+        r = await fetch_public(url)
+        r.raise_for_status()
+    except ValueError as e:
+        raise HTTPException(422, f"could not fetch {url}: {e}") from e
+    except (httpx.HTTPError, httpx.InvalidURL) as e:
         raise HTTPException(502, f"could not fetch {url}: {e}") from e
     if len(r.content) > MAX_BYTES:
         raise HTTPException(413, "document larger than 50 MB")
-    return ingest(r.content, r.headers.get("content-type", ""), url.split("?")[0].rsplit("/", 1)[-1],
-                  {**body.model_dump(), "url": url})
+    return await asyncio.to_thread(ingest,  # embedding takes long: keep searches answered meanwhile
+                                   r.content, r.headers.get("content-type", ""), url.split("?")[0].rsplit("/", 1)[-1],
+                  {**body.model_dump(), "url": url, "added_by": _who(claims)})
 
 
 @app.get("/documents", operation_id="list_documents", summary="List ingested documents")
@@ -146,7 +204,7 @@ def list_documents():
             return docs
 
 
-@app.delete("/documents/{doc_id}", status_code=204, operation_id="delete_document", summary="Remove a document")
+@app.delete("/documents/{doc_id}", status_code=204, dependencies=[Depends(require_admin)], operation_id="delete_document", summary="Remove a document")
 def delete_document(doc_id: str):
     state["qdrant"].delete(COLLECTION, points_selector=models.FilterSelector(filter=_doc_filter(doc_id)))
 
@@ -199,7 +257,7 @@ def get_context():
     return {"text": CONTEXT_FILE.read_text(encoding="utf-8"), "updated_at": updated}
 
 
-@app.put("/context", operation_id="set_context", summary="Replace the permanent context (Markdown)")
+@app.put("/context", dependencies=[Depends(require_admin)], operation_id="set_context", summary="Replace the permanent context (Markdown)")
 def set_context(body: ContextIn):
     CONTEXT_FILE.parent.mkdir(parents=True, exist_ok=True)
     tmp = CONTEXT_FILE.with_suffix(".tmp")

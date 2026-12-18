@@ -8,3 +8,4 @@ trafilatura>=2.0
 markitdown[docx,pptx,xlsx]>=0.1
 qdrant-client>=1.20,<1.21
 fastembed>=0.5
+pyjwt[crypto]>=2.8

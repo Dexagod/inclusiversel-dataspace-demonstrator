@@ -34,11 +34,13 @@ class Stub(BaseHTTPRequestHandler):
     def log_message(self, *_args):
         pass
 
-    writes = []  # (method, path, Authorization, body) of every catalog write received
+    writes = []  # (method, path, Authorization, body) of every catalog or hub write received
+    content_types = []  # Content-Type of every write received
 
     def catalog_write(self):
         body = self.rfile.read(int(self.headers.get('Content-Length') or 0))
         self.writes.append((self.command, self.path, self.headers.get('Authorization'), body))
+        self.content_types.append(self.headers.get('Content-Type'))
         if self.path.endswith('/bad'):
             status, data = 422, {'detail': 'url: pilot.invalid must resolve to public addresses only'}
         else:
@@ -53,10 +55,10 @@ class Stub(BaseHTTPRequestHandler):
         else:
             self.end_headers()
 
-    do_PATCH = do_DELETE = catalog_write
+    do_PATCH = do_DELETE = do_PUT = catalog_write
 
     def do_POST(self):
-        if self.path.startswith('/external-catalogs'):
+        if self.path.startswith(('/external-catalogs', '/documents')):
             return self.catalog_write()
         self.auth.append(self.headers.get('Authorization'))
         payload = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
@@ -283,10 +285,10 @@ class ExternalCatalogWriteTests(unittest.TestCase):
             return response.status, response.read()
 
     def test_write_route_allowlist(self):
-        self.assertEqual(write_route('POST', '/api/catalog/external-catalogs'), '/external-catalogs')
-        self.assertEqual(write_route('PATCH', '/api/catalog/external-catalogs/testville'), '/external-catalogs/testville')
-        self.assertEqual(write_route('DELETE', '/api/catalog/external-catalogs/testville'), '/external-catalogs/testville')
-        self.assertEqual(write_route('POST', '/api/catalog/external-catalogs/testville/sync'), '/external-catalogs/testville/sync')
+        self.assertEqual(write_route('POST', '/api/catalog/external-catalogs'), ('catalog', '/external-catalogs'))
+        self.assertEqual(write_route('PATCH', '/api/catalog/external-catalogs/testville'), ('catalog', '/external-catalogs/testville'))
+        self.assertEqual(write_route('DELETE', '/api/catalog/external-catalogs/testville'), ('catalog', '/external-catalogs/testville'))
+        self.assertEqual(write_route('POST', '/api/catalog/external-catalogs/testville/sync'), ('catalog', '/external-catalogs/testville/sync'))
         for method, path in [('POST', '/api/catalog/datasets'), ('DELETE', '/api/catalog/external-catalogs'),
                              ('PATCH', '/api/catalog/external-catalogs/../datasets'), ('POST', '/api/catalog/external-catalogs/x/sync?a=1'),
                              ('PUT', '/api/catalog/external-catalogs/testville'), ('POST', '/api/vochub/external-catalogs')]:
@@ -340,3 +342,65 @@ def _test_bad_content_length_refused(self):
 
 
 ExternalCatalogWriteTests.test_bad_content_length_refused = _test_bad_content_length_refused
+
+
+class HubWriteTests(ExternalCatalogWriteTests):
+    """Admins' document management: four hub writes, forwarded with the user's token; the hub checks the role."""
+
+    def test_hub_write_routes(self):
+        self.assertEqual(write_route('POST', '/api/vochub/documents'), ('vochub', '/documents'))
+        self.assertEqual(write_route('POST', '/api/vochub/documents/url'), ('vochub', '/documents/url'))
+        self.assertEqual(write_route('PUT', '/api/vochub/context'), ('vochub', '/context'))
+        self.assertEqual(write_route('DELETE', '/api/vochub/documents/0123456789abcdef'), ('vochub', '/documents/0123456789abcdef'))
+        for method, path in [('DELETE', '/api/vochub/documents/../context'), ('DELETE', '/api/vochub/documents/xyz'),
+                             ('PUT', '/api/vochub/documents/url'), ('POST', '/api/vochub/context'),
+                             ('DELETE', '/api/vochub/context'), ('POST', '/api/vochub/search')]:
+            with self.assertRaises(LookupError, msg=(method, path)):
+                write_route(method, path)
+
+    def test_upload_passed_through_unchanged(self):
+        Stub.writes.clear(), Stub.content_types.clear()
+        body = b'--b0undary\r\nContent-Disposition: form-data; name="file"; filename="a.md"\r\n\r\n# A\r\n--b0undary--\r\n'
+        req = Request(self.url + '/api/vochub/documents', data=body, method='POST',
+                      headers={'Content-Type': 'multipart/form-data; boundary=b0undary', 'X-Forwarded-Access-Token': 'tok'})
+        with urlopen(req, timeout=3) as response:
+            self.assertEqual(response.status, 200)
+        self.assertEqual(Stub.writes, [('POST', '/documents', 'Bearer tok', body)])
+        self.assertEqual(Stub.content_types, ['multipart/form-data; boundary=b0undary'])
+
+    def test_json_hub_writes_forwarded(self):
+        Stub.writes.clear()
+        self.assertEqual(self.send('POST', '/api/vochub/documents/url', {'url': 'https://example.org/'})[0], 200)
+        self.assertEqual(self.send('PUT', '/api/vochub/context', {'text': 'x'})[0], 200)
+        self.assertEqual(self.send('DELETE', '/api/vochub/documents/0123456789abcdef')[0], 204)
+        self.assertEqual([(m, p, a) for m, p, a, _ in Stub.writes],
+                         [('POST', '/documents/url', 'Bearer tok'), ('PUT', '/context', 'Bearer tok'),
+                          ('DELETE', '/documents/0123456789abcdef', 'Bearer tok')])
+
+    def test_multipart_only_for_upload(self):
+        Stub.writes.clear()
+        req = Request(self.url + '/api/vochub/context', data=b'--x--', method='PUT',
+                      headers={'Content-Type': 'multipart/form-data; boundary=x'})
+        with self.assertRaises(HTTPError) as err:
+            urlopen(req, timeout=3)
+        self.assertEqual(err.exception.code, 415)
+        self.assertEqual(Stub.writes, [])
+
+    def test_oversize_upload_refused_before_reading(self):
+        from http.client import HTTPConnection
+        Stub.writes.clear()
+        conn = HTTPConnection(self.url.split('//')[1], timeout=3)
+        conn.putrequest('POST', '/api/vochub/documents')
+        conn.putheader('Content-Type', 'multipart/form-data; boundary=x')
+        conn.putheader('Content-Length', str(51 * 1024 * 1024 + 1))
+        conn.endheaders()
+        response = conn.getresponse()
+        self.assertEqual(response.status, 413)
+        self.assertIn('50 MB', json.loads(response.read())['error'])
+        conn.close()
+        self.assertEqual(Stub.writes, [])
+
+    def test_hub_write_cross_site_refused(self):
+        Stub.writes.clear()
+        self.assertEqual(self.send('PUT', '/api/vochub/context', {'text': 'x'}, Origin='https://unrelated.example')[0], 403)
+        self.assertEqual(Stub.writes, [])
