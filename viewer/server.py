@@ -34,7 +34,7 @@ ROUTES = {
     ("catalog", "/external-catalogs"): set(),
     ("vochub", "/health"): set(),
     ("vochub", "/documents"): set(),
-    ("vochub", "/context"): set(),
+    ("connector", "/rules"): set(),  # what agents are told: instructions, skill, tool descriptions
     ("vochub", "/search"): {"q", "k", "language", "tag"},
 }
 
@@ -57,7 +57,7 @@ def proxy_route(target):
     parsed = urlsplit(target)
     if parsed.scheme or parsed.netloc or parsed.fragment or len(parsed.query) > 8000:
         raise ValueError("Invalid request URL")
-    match = re.fullmatch(r"/api/(catalog|vochub)(/.*)", parsed.path)
+    match = re.fullmatch(r"/api/(catalog|vochub|connector)(/.*)", parsed.path)
     if not match:
         raise LookupError("Unknown viewer endpoint")
     service, path = match.groups()
@@ -88,7 +88,7 @@ WRITES = [("POST", "catalog", r"/external-catalogs"), ("PATCH", "catalog", rf"/e
           ("DELETE", "catalog", rf"/external-catalogs/{CATALOG_ID}"),
           ("POST", "catalog", rf"/external-catalogs/{CATALOG_ID}/sync"),
           ("POST", "vochub", r"/documents"), ("POST", "vochub", r"/documents/url"),
-          ("DELETE", "vochub", rf"/documents/{DOC_ID}"), ("PUT", "vochub", r"/context")]
+          ("DELETE", "vochub", rf"/documents/{DOC_ID}")]
 UPLOAD = ("POST", "vochub", "/documents")  # the one write that carries a file (multipart), not JSON
 MAX_UPLOAD = 51 * 1024 * 1024  # the hub's 50 MB file limit plus room for the form fields
 SERVICE_NAMES = {"catalog": "catalog", "vochub": "vocabulary hub"}
@@ -122,7 +122,7 @@ def token_roles(token):
 
 def make_handler(catalog_url, vochub_url, timeout=45, log_file=None, connector_url='http://localhost:8800',
                  logout_url='oauth2/sign_out'):
-    upstreams = {"catalog": base_url(catalog_url), "vochub": base_url(vochub_url)}
+    upstreams = {"catalog": base_url(catalog_url), "vochub": base_url(vochub_url), "connector": base_url(connector_url)}
     opener = build_opener(ProxyHandler({}), NoRedirect())
     replay_url = base_url(connector_url) + '/demo/replay'
 

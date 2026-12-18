@@ -48,7 +48,7 @@ def test_clear_knowledge_keeps_peoples_documents(hub):
 def test_public_removes_restricted_whoever_added(hub):
     seed.knowledge(public=True)
     assert ("delete", f"{seed.VOCHUB}/documents/{'c' * 16}", {"Authorization": "Bearer t"}) in hub
-    assert all(h == {"Authorization": "Bearer t"} for _, _, h in hub)  # the context PUT too
+    assert all(h == {"Authorization": "Bearer t"} for _, _, h in hub)
 
 
 def test_new_seed_version_never_drops_a_persons_document():

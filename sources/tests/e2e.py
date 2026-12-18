@@ -132,11 +132,13 @@ async def main():
     # The seeder token carries the connector audience; real MCP clients get theirs through the OAuth flow.
     http = create_mcp_http_client(headers={"Authorization": f"Bearer {seeder_token()}"})
     async with Client(streamable_http_client(MCP, http_client=http)) as mcp:
-        tools = {t.name for t in (await mcp.list_tools()).tools}
-        check(tools == {"vochub_search", "catalog_search", "catalog_get_dataset", "get_openapi",
-                        "call_source_operation"}, f"connector lists the five tools")
+        listed = {t.name: t for t in (await mcp.list_tools()).tools}
+        check(set(listed) == {"vochub_search", "catalog_search", "catalog_get_dataset", "get_openapi",
+                              "call_source_operation"}, f"connector lists the five tools")
+        check("# How to search" in listed["vochub_search"].description,
+              "vochub_search's description carries the search rules (dataspace/config/search-rules.md)")
         vh = payload(await mcp.call_tool("vochub_search", {"question": "accessibility label", "k": 1}))
-        check(vh.get("context"), "vochub_search returns the permanent context (make knowledge sets it)")
+        check(vh.get("results") and "context" not in vh, "vochub_search returns passages only")
         hits = payload(await mcp.call_tool("catalog_search", {"query": "wheelchair restaurant Ghent"}))["results"]
         check(any(h["id"] == "iedereenoveral-food-and-drink" for h in hits), "catalog_search via MCP")
         api = payload(await mcp.call_tool("get_openapi", {"dataset_id": "pictoaccess"}))

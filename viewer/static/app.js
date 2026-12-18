@@ -205,13 +205,10 @@ function renderDocuments() {
 async function loadVocabulary() {
   $('refresh-vocabulary').disabled = true;
   message('vocabulary-message', 'Loading knowledge collection…');
-  const [docs, health, context] = await Promise.allSettled([api('api/vochub/documents', true), api('api/vochub/health'), api('api/vochub/context')]);
+  const [docs, health] = await Promise.allSettled([api('api/vochub/documents', true), api('api/vochub/health')]);
   state.documentsReady = docs.status === 'fulfilled';
   state.documents = state.documentsReady ? docs.value : [];
-  const text = context.status === 'fulfilled' ? String(context.value.text || '') : '';
-  $('context-summary').textContent = context.status !== 'fulfilled' ? 'Permanent context unavailable' : text ? `The agent receives this text with every vocabulary search · Updated ${date(context.value.updated_at)}` : 'No permanent context set. Run make -C sources knowledge to load it.';
-  $('context-text').innerHTML = renderMarkdown(text);
-  const errors = [docs, health, context].filter(r => r.status === 'rejected').map(r => errorText(r.reason));
+  const errors = [docs, health].filter(r => r.status === 'rejected').map(r => errorText(r.reason));
   message('vocabulary-message', [...new Set(errors)].join(' '), 'error');
   status('vochub-status', errors.length === 0, errors.length && state.documentsReady ? 'Partial' : undefined);
   $('nav-documents').textContent = state.documentsReady ? state.documents.length : '—';
@@ -393,36 +390,39 @@ async function saveDocument(event) {
   finally { form.querySelector('button[type=submit]').disabled = false; }
 }
 
-async function openContextForm() {
-  const form = $('context-form');
-  message('context-form-message', 'Loading…');
-  $('context-dialog').showModal();
-  try { form.elements.text.value = (await api('api/vochub/context')).text || ''; message('context-form-message'); }
-  catch (error) { message('context-form-message', errorText(error), 'error'); }
+// What the connector tells every agent (read-only): instructions, skill and tool descriptions, as sent.
+function rulePanel(title, note, text, open = false) {
+  const body = el('div', {class: 'context-text'});
+  body.innerHTML = renderMarkdown(text || '');
+  return el('details', {class: 'panel context-panel', ...(open ? {open: ''} : {})},
+    el('summary', {class: 'panel-heading'}, el('h2', {text: title})),
+    el('div', {class: 'context-body'}, el('p', {class: 'eyebrow', text: note}), body));
 }
 
-async function saveContext(event) {
-  event.preventDefault();
-  message('context-form-message', 'Saving…');
+async function loadRules() {
+  message('rules-message', 'Loading…');
   try {
-    await send('PUT', 'api/vochub/context', {text: event.target.elements.text.value});
-    $('context-dialog').close();
-    message('documents-message', 'Permanent context saved.');
-    await loadVocabulary();
-  } catch (error) { message('context-form-message', errorText(error), 'error'); }
+    const rules = await api('api/connector/rules', true);
+    $('rules-list').replaceChildren(
+      rulePanel('Server instructions', 'SENT WHEN A CLIENT CONNECTS', rules.instructions, true),
+      rulePanel('Skill: accessibility-answers', 'LOADED BY CLIENTS THAT SUPPORT SKILLS', rules.skill),
+      ...Object.entries(rules.tools || {}).map(([name, text]) => rulePanel(`Tool: ${name}`, 'TOOL DESCRIPTION, SHOWN WITH THE TOOL', text)));
+    message('rules-message');
+  } catch (error) { message('rules-message', errorText(error), 'error'); }
 }
 
 function navigate() {
-  const allowed = ['#vocabulary', '#logs', ...(state.admin ? ['#catalogs'] : [])];
+  const allowed = ['#vocabulary', '#rules', '#logs', ...(state.admin ? ['#catalogs'] : [])];
   const selected = allowed.includes(location.hash) ? location.hash.slice(1) : 'catalog';
   if (selected === 'catalogs') loadCatalogAdmin();
-  for (const name of ['catalog', 'vocabulary', 'catalogs', 'logs']) {
+  if (selected === 'rules') loadRules();
+  for (const name of ['catalog', 'vocabulary', 'catalogs', 'rules', 'logs']) {
     const active = selected === name;
     $(name + '-view').hidden = !active;
     $('nav-' + name).classList.toggle('active', active);
     if (active) $('nav-' + name).setAttribute('aria-current', 'page'); else $('nav-' + name).removeAttribute('aria-current');
   }
-  document.title = `${{catalog: 'Metadata broker', vocabulary: 'Vocabulary hub', catalogs: 'External catalogs', logs: 'Connector logs'}[selected]} · Accessibility data space`;
+  document.title = `${{catalog: 'Metadata broker', vocabulary: 'Vocabulary hub', catalogs: 'External catalogs', rules: 'Agent rules', logs: 'Connector logs'}[selected]} · Accessibility data space`;
 }
 $('refresh-catalog').addEventListener('click', loadCatalog);
 $('refresh-vocabulary').addEventListener('click', loadVocabulary);
@@ -448,11 +448,9 @@ $('close-catalog-dialog').addEventListener('click', () => $('catalog-dialog').cl
 $('catalog-form').addEventListener('submit', saveCatalog);
 $('add-document-url').addEventListener('click', () => openDocumentForm('url'));
 $('add-document-file').addEventListener('click', () => openDocumentForm('file'));
-$('edit-context').addEventListener('click', openContextForm);
 $('close-document-dialog').addEventListener('click', () => $('document-dialog').close());
-$('close-context-dialog').addEventListener('click', () => $('context-dialog').close());
 $('document-form').addEventListener('submit', saveDocument);
-$('context-form').addEventListener('submit', saveContext);
+$('refresh-rules').addEventListener('click', loadRules);
 api('api/me').then(me => {
   if (me.logout_url) $('logout').href = me.logout_url;
   if (me.user) { $('user-name').textContent = `Signed in as ${me.user}`; $('user-name').hidden = false; }

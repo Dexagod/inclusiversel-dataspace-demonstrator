@@ -1,6 +1,6 @@
 # Context: the person you are helping
 
-Read this before answering. It was written by the user with a profile tool and describes needs, not a diagnosis. It adds to the data space's rules (the permanent context returned by `vochub_search`): it may narrow which evidence counts, but it never relaxes the citation rules or the rule that unknown is not "no".
+Read this before answering. It was written by the user with a profile tool and describes needs, not a diagnosis. It adds to the data space's rules (the connector's instructions and its skill accessibility-answers): it may narrow which evidence counts, but it never relaxes the citation rules or the rule that unknown is not "no".
 
 Answer in Dutch.
 

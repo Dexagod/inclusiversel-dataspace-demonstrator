@@ -7,6 +7,7 @@ import os
 import sys
 import time
 import uuid
+from pathlib import Path
 from datetime import datetime, timezone
 from urllib.parse import urlencode
 
@@ -39,8 +40,15 @@ CALL_LOG_FILE = os.environ.get("CALL_LOG_FILE")  # also append each line here: t
 CONNECTOR_PUBLIC_URL = os.environ.get("CONNECTOR_PUBLIC_URL", "http://localhost:8800").rstrip("/")
 
 
+# The rules for searching and answering (dataspace/config, mounted at /config): read at start, so a change needs a
+# connector restart. They go where models take directions, not into tool answers, which models weigh as data.
+RULES_DIR = Path(os.environ.get("RULES_DIR", Path(__file__).resolve().parent.parent / "config"))
+SEARCH_RULES = (RULES_DIR / "search-rules.md").read_text(encoding="utf-8")
+ANSWER_RULES = (RULES_DIR / "answer-rules.md").read_text(encoding="utf-8")
+
+
 async def _skill_md() -> str:
-    return skill.skill_md((await _get_json(f"{VOCHUB}/context"))["text"])
+    return skill.skill_md(ANSWER_RULES)
 
 
 mcp = MCPServer("accessibility-dataspace", version="0.1.0", middleware=[capture_requester],
@@ -49,18 +57,12 @@ mcp = MCPServer("accessibility-dataspace", version="0.1.0", middleware=[capture_
                                   validate_token_resource=False,  # the verifier checks the audience itself
                                   required_scopes=auth.SCOPES),
                 extensions=[skill.Skills(lambda: _skill_md())],
-                instructions="Read-only access to an accessibility data space. Workflow: vochub_search, "
-                             "catalog_search, get_openapi, call_source_operation. The rules for answering are the skill "
-                             f"{skill.URI} (load it if your client supports skills) and also come with every "
-                             "vochub_search. If no source in the data "
-                             "space covers the question, or the results are insufficient (needed facts missing, "
-                             "outdated, or only a summary label), search external sources with your own web "
-                             "tools. Start from the websites, labels and verification pages named in the "
-                             "vochub passages, and interpret what you find with that same domain knowledge "
-                             "(what a label certifies, who assessed it, what it does not cover). Missing data "
-                             "means unknown, not absent. Cite every claim with the record's own page (url in "
-                             "provenance.records), say who backs it (its basis: certified, official, self-declared, "
-                             "crowd-sourced), and whether it came from the data space or from an external source.")
+                instructions="Read-only access to an accessibility data space: accessibility facts about places, each with "
+                             "who backs it. Tools: vochub_search (what labels and terms mean), catalog_search, "
+                             "get_openapi, call_source_operation. Use them with your own web search. How to search "
+                             f"and answer is below, and in the skill {skill.URI}. Missing data means unknown, not "
+                             "absent."
+                             "\n\n" + ANSWER_RULES)
 
 
 @mcp.resource(skill.URI, name=skill.NAME, description=skill.DESCRIPTION, mime_type="text/markdown")
@@ -200,6 +202,13 @@ async def health(_request):
     return JSONResponse({"status": "ok"})
 
 
+@mcp.custom_route("/rules", methods=["GET"])
+async def rules(_request):
+    """What agents are told, exactly as sent: instructions, skill and tool descriptions (the viewer shows it)."""
+    return JSONResponse({"instructions": mcp.instructions, "skill": await _skill_md(),
+                         "tools": {t.name: t.description for t in await mcp.list_tools()}})
+
+
 REPLAY_TOOLS = {'vochub_search', 'catalog_search', 'catalog_get_dataset', 'get_openapi', 'call_source_operation'}
 
 
@@ -234,17 +243,18 @@ async def replay_call(request):
         requester.reset(token)
 
 
-@mcp.tool()
+VOCHUB_SEARCH = """Search the vocabulary hub for domain knowledge (terminology, accessibility criteria, what each label
+and source certifies). Use it early, and again for every label or scheme you meet. Returns cited passages with document title, URL and
+page. The passages also name labels, publishers and verification sites: use them to guide any external search.
+
+""" + SEARCH_RULES
+
+
+@mcp.tool(description=VOCHUB_SEARCH)
 @as_text
 @logged
 async def vochub_search(question: str, k: int = 5, language: str | None = None, tag: str | None = None) -> dict:
-    """Search the vocabulary hub for domain knowledge (terminology, accessibility criteria, how each source rates them).
-    Use this FIRST, before looking for data. Returns `context`, rules that hold for every question (how to compare
-    and combine sources); follow them. Then cited passages with document title, URL and page.
-    The passages also name labels, publishers and verification sites: use them to guide any external search."""
-    results, context = await asyncio.gather(
-        _get_json(f"{VOCHUB}/search", q=question, k=k, language=language, tag=tag), _get_json(f"{VOCHUB}/context"))
-    return {"context": context["text"], "results": results}
+    return {"results": await _get_json(f"{VOCHUB}/search", q=question, k=k, language=language, tag=tag)}
 
 
 @mcp.tool()

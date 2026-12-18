@@ -5,8 +5,8 @@
                              - data sources whose registration.json says "visibility": "private"
                              - documents tagged licence-restricted in domain-knowledge.yaml
   python seed.py register    only the data sources, all of them (as in full)
-  python seed.py knowledge   only the documents, all of them (as in full), and permanent-context.md as the hub's
-                             permanent context; needs internet for `url:` entries, `file:` entries are uploaded
+  python seed.py knowledge   only the documents, all of them (as in full); needs internet for `url:` entries,
+                             `file:` entries are uploaded
   python seed.py clear-catalog     remove every dataset from the catalog
   python seed.py clear-knowledge   remove the documents this script added to the vocabulary hub (documents
                                    that admins added in the viewer stay)
@@ -63,10 +63,7 @@ def register(public: bool = False) -> int:
 
 
 def knowledge(public: bool = False) -> int:
-    r = httpx.put(f"{VOCHUB}/context", json={"text": (HERE / "permanent-context.md").read_text(encoding="utf-8")},
-                  headers=admin(), timeout=30)
-    print(f"{'+' if r.is_success else '!'} {r.status_code} permanent context" + ("" if r.is_success else f": {r.text[:200]}"))
-    failed = 0 if r.is_success else 1
+    failed = 0
     if public:  # remove what an earlier full run added
         for d in httpx.get(f"{VOCHUB}/documents", timeout=30).json():
             if RESTRICTED in (d.get("tags") or []):

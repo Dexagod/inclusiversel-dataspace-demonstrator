@@ -7,7 +7,7 @@ from conftest import bearer
 
 client = TestClient(vochub.app)  # no lifespan: no embedding model or Qdrant
 WRITES = [("post", "/documents/url", {"json": {"url": "https://example.org/"}}),
-          ("put", "/context", {"json": {"text": "x"}}), ("delete", "/documents/0123456789abcdef", {})]
+          ("delete", "/documents/0123456789abcdef", {})]
 FILES = {"file": ("a.md", b"# A\ntext", "text/markdown")}
 
 
@@ -15,7 +15,6 @@ FILES = {"file": ("a.md", b"# A\ntext", "text/markdown")}
 def captured(monkeypatch, tmp_path):
     seen = []
     monkeypatch.setattr(vochub, "ingest", lambda data, kind, name, meta: seen.append(meta) or {"doc_id": "x", **meta})
-    monkeypatch.setattr(vochub, "CONTEXT_FILE", tmp_path / "context.md")
     return seen
 
 
@@ -38,7 +37,7 @@ def test_client_token_records_client(captured):
 
 
 def test_reads_stay_open():
-    assert client.get("/context").status_code == 200
+    assert client.get("/health").status_code == 200
 
 
 def test_ingest_does_not_block_the_event_loop(monkeypatch):

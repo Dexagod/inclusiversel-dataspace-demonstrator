@@ -237,7 +237,7 @@ def generate(state: dict) -> str:
     lang = state.get("language", "en")
     out = ["# Context: the person you are helping", "",
            "Read this before answering. It was written by the user with a profile tool and describes needs, "
-           "not a diagnosis. It adds to the data space's rules (the permanent context returned by `vochub_search`): "
+           "not a diagnosis. It adds to the data space's rules (the connector's instructions and its skill accessibility-answers): "
            "it may narrow which evidence counts, but it never relaxes the citation rules or the rule that unknown is not \"no\".",
            "", f"Answer in {LANGUAGES.get(lang, lang)}."]
     sections = [("Needs and limits", _needs_section(state)),

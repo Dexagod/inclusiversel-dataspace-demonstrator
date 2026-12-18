@@ -59,10 +59,8 @@ services:
     ports: ["${VOCHUB_BIND:-127.0.0.1}:8002:8000"]   # keep private: reads are open to the whole host
     environment:
       QDRANT_URL: http://vochub-vectors:6333
-      CONTEXT_FILE: /data/context.md
       AUTH_PUBLIC_URL: ${AUTH_PUBLIC_URL:-http://localhost:8080/auth}  # writes need an admin token
       AUTH_JWKS_URL: ${AUTH_JWKS_URL:-http://auth:8080/auth/realms/dataspace/protocol/openid-connect/certs}
-    volumes: [vochub-data:/data]
     depends_on: [vochub-vectors]
 
   connector:
@@ -95,6 +93,5 @@ volumes:
   auth-data:
   catalog-data:
   vochub-vectors:
-  vochub-data:
   call-logs:
     name: accessibility-dataspace-call-logs  # fixed name: the viewer's Compose project mounts it

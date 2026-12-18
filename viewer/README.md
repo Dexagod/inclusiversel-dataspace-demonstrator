@@ -103,10 +103,17 @@ to the catalog with the user's token, through four allowlisted write routes; the
 ## Hub documents (admins)
 
 On the Vocabulary hub page, accounts with the `admin` role also see **Add by URL**, **Upload file** (at most 50 MB)
-and **Edit permanent context**, and a **Remove** button per document; each document shows who added it. The viewer
+and a **Remove** button per document; each document shows who added it. The viewer
 passes these to the hub with the user's token, through four more allowlisted write routes; the hub checks the role
 itself, and fetches only public addresses for "Add by URL" ([ADR 0014](../dataspace/docs/adr/0014-hub-writes-and-call-log.md)).
 Documents added here stay when `make reset-knowledge` reloads the standard collection.
+
+## Agent rules tab
+
+The **Agent rules** tab shows, read-only, what the connector tells every agent: the server instructions, the skill
+and each tool's description, fetched from the connector's `GET /rules` as sent. To change them, edit
+`dataspace/config/search-rules.md` or `answer-rules.md` and restart the connector
+([ADR 0015](../dataspace/docs/adr/0015-agent-rules-in-the-connector.md)).
 
 ## Boundaries and HTTP access
 
@@ -118,9 +125,9 @@ connector’s validated read-only tools through its demo endpoint.
 
 The standard-library Python server serves static files and proxies an explicit
 GET/HEAD allowlist to the two configured services. A single same-origin POST endpoint
-repeats read-only tools through the connector, and eight same-origin writes for admins go on with the user's token:
-four to the catalog's `/external-catalogs` routes (Catalogs tab) and four to the hub (`POST /documents` as a
-multipart upload of at most 51 MiB, `POST /documents/url`, `PUT /context`, `DELETE /documents/{id}`; 300-second
+repeats read-only tools through the connector, and seven same-origin writes for admins go on with the user's token:
+four to the catalog's `/external-catalogs` routes (Catalogs tab) and three to the hub (`POST /documents` as a
+multipart upload of at most 51 MiB, `POST /documents/url`, `DELETE /documents/{id}`; 300-second
 timeout). It rejects other mutation methods,
 unknown paths, unsupported query parameters, arbitrary target URLs and upstream
 redirects. Responses are bounded at 16 MiB with a 45-second upstream timeout (75 seconds

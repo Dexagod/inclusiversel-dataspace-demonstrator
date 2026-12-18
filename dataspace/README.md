@@ -463,7 +463,7 @@ When a provider's own API is hard for an agent to use (huge responses, numeric i
 
 Datasets belong to a sub-catalog through the optional `catalog` field: `belgium`, `france`, `belgium-mobility` or `france-mobility`. In the DCAT export both are `dcat:Catalog`s linked from the root catalog with `dcat:catalog`; `GET /catalogs` lists them with their dataset ids, and `GET /datasets?catalog=france` filters search ([ADR](docs/adr/0001-country-sub-catalogs.md)).
 
-**How search works.** `GET /datasets?q=` (and the connector's `catalog_search`) scans every registration in memory: a dataset scores one point for each query word (longer than two letters) found inside its title, description, keywords, themes, spatial names or publisher. No meaning, no stemming, no accent folding, so "wheelchair" does not find "rolstoel" and "Liege" does not find "Liège". The filters `theme`, `spatial` (text inside a `spatial` name), `language` and `catalog` narrow the list first. The permanent context therefore tells agents to search in Dutch, French and English, and to filter at most on the country: deciding which dataset covers a town is left to the agent, which knows that Flanders covers Gent ([Vocabulary hub](#vocabulary-hub)). `shortcut: word matching over a few dozen datasets; add a search index or embeddings when the catalog grows to hundreds.`
+**How search works.** `GET /datasets?q=` (and the connector's `catalog_search`) scans every registration in memory: a dataset scores one point for each query word (longer than two letters) found inside its title, description, keywords, themes, spatial names or publisher. No meaning, no stemming, no accent folding, so "wheelchair" does not find "rolstoel" and "Liege" does not find "Liège". The filters `theme`, `spatial` (text inside a `spatial` name), `language` and `catalog` narrow the list first. The `catalog_search` description therefore tells agents to search in Dutch, French and English, and to filter at most on the country: deciding which dataset covers a town is left to the agent, which knows that Flanders covers Gent ([Vocabulary hub](#vocabulary-hub)). `shortcut: word matching over a few dozen datasets; add a search index or embeddings when the catalog grows to hundreds.`
 
 Other calls: `POST /datasets` (create only), `DELETE /datasets/{id}`, `GET /datasets?q=&theme=&spatial=&language=`, `GET /catalog?format=turtle|jsonld`, `GET /catalogs/{id}`, `/services/{id}` and `/themes/{slug}` (DCAT description of each URI in the export), `GET /services/{id}/openapi.json` (the OpenAPI copy), `GET|POST /sparql`. Registrations are stored on the `catalog-data` volume.
 
@@ -508,7 +508,7 @@ Restart the connector after changing `.env` (`docker compose up -d connector`); 
 
 The hub holds domain knowledge: what labels, pictograms, criteria and data standards mean, as cited passages. It does not hold the catalog's dataset metadata; agents find datasets with `catalog_search`. Loading dataset descriptions into the hub as well was considered and left out for now: it would duplicate the catalog and need re-ingesting after every registration. The demo documents, including the project's literature study, are listed in [`../sources/domain-knowledge.yaml`](../sources/domain-knowledge.yaml) and loaded with `make knowledge` in `../sources`; decisions in [ADR 0007](docs/adr/0007-vocabulary-hub-context-summaries-hybrid-search.md).
 
-Adding, removing and the permanent context need a token with the `admin` role, as for the catalog (admins use the
+Adding and removing documents need a token with the `admin` role, as for the catalog (admins use the
 viewer's Vocabulary hub page; `seed.py` uses the seeder's token). The hub records who added each document
 (`added_by`), and `make reset-knowledge` removes only the documents the seeder added. "Add by URL" fetches only
 public addresses, checked at every redirect ([ADR 0014](docs/adr/0014-hub-writes-and-call-log.md)).
@@ -529,7 +529,7 @@ Supported: PDF (with page numbers; the PDF's table of contents gives each page i
 
 **After changing the chunking or the search:** the vectors live in the Qdrant collection `passages`. Delete it (or run `make clean`) and run `make knowledge` again. An older collection `chunks` (meaning-only vectors) is no longer read and can be deleted. The embedding model is set with the `EMBED_MODEL` build argument (default `sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2`; `intfloat/multilingual-e5-large` is more accurate, reads 512 tokens and is about ten times larger). Changing it requires `make clean`, because vector sizes differ.
 
-**Permanent context** ([ADR 0007](docs/adr/0007-vocabulary-hub-context-summaries-hybrid-search.md)). One Markdown text that the connector returns as `context` with every `vochub_search`, before the passages: rules that hold for every question, such as how to compare sources. Set it with `curl -X PUT http://localhost:8002/context -H 'content-type: application/json' -d '{"text": "…"}'` (at most 20,000 characters) and read it with `GET /context`. It is stored in the `vochub-data` volume. The viewer shows it on the vocabulary hub page. The demo text is [`sources/permanent-context.md`](../sources/permanent-context.md), set by `make knowledge`. Keep it short: agents get it with every search (moving it to the server instructions is considered in [ADR 0009](docs/adr/0009-lean-answers.md)).
+**Agent rules** ([ADR 0015](docs/adr/0015-agent-rules-in-the-connector.md)). The hub no longer holds rules. The connector reads [`config/search-rules.md`](config/search-rules.md) (how to search; part of the `vochub_search` description) and [`config/answer-rules.md`](config/answer-rules.md) (how to answer; part of the server instructions and the skill) at start: edit them, then `docker compose up -d connector`. `GET /rules` on the connector (port 8800, not forwarded by the reverse proxy) returns exactly what agents get; the viewer's **Agent rules** tab shows it.
 
 ## Connecting an agent
 
@@ -562,7 +562,7 @@ The connector provides these tools:
 
 | Tool | Use it to |
 | --- | --- |
-| `vochub_search` | learn terms and criteria first; returns `{context, results}`: the permanent context (rules for every question) and the passages |
+| `vochub_search` | learn terms and criteria first; returns `{results}`: the passages. Its description carries the search rules |
 | `catalog_search` | find sources by text, theme, area, language; hits carry the first 300 characters of each description |
 | `catalog_get_dataset` | check licence, coverage, update frequency |
 | `get_openapi` | read a source's full description and its operations and parameters (only those in the registration's `operations`, if set) |
@@ -601,7 +601,7 @@ connector/        MCP server; openapi_calls.py holds validation and key injectio
                   evidence from a registration's `records`; calls.py summarises the call log
 config/           credentials.yaml: the connector's per-dataset API keys (references to env vars only)
 auth/             realm.json: the Keycloak realm (clients, roles, audiences, preset accounts, registration policy)
-docs/adr/         decisions (0001 sub-catalogs ... 0013 external catalogs, 0014 hub writes and call log)
+docs/adr/         decisions (0001 sub-catalogs ... 0013 external catalogs, 0014 hub writes and call log, 0015 agent rules in the connector)
 ```
 
 ## Limits of this version

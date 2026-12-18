@@ -91,9 +91,9 @@ When in doubt, the agent gets a 503 with `Retry-After` instead of a query being 
 
 Agents call them with operation `getRecords`, the portal's `dataset_id` (given in the description), and an ODSQL `where`.
 
-## Domain knowledge and the permanent context
+## Domain knowledge
 
-Two files feed the vocabulary hub; `make knowledge` loads both.
+`make knowledge` loads the documents into the vocabulary hub.
 
 **[`domain-knowledge.yaml`](domain-knowledge.yaml)** lists the documents: label and certification schemes, data standards (Acceslibre, A11yJSON, OpenStreetMap, GTFS, NeTEx with the French accessibility profile), services and procedures, and the project's own literature study (`../literatuurstudie.pdf`). Each entry has:
 
@@ -106,13 +106,7 @@ Two files feed the vocabulary hub; `make knowledge` loads both.
 
 Documents whose site forbids reproduction carry the tag `licence-restricted`: allowed locally and in closed demos only, never in a published hub; `make public` leaves them out ([Public and full content](#public-and-full-content)). The status and terms of every document are in [domain-knowledge-inventory.md](domain-knowledge-inventory.md); update it with each change. gtfs.org refuses automated requests, so its pages come from its GitHub repository as Markdown. When a page has changed since the last load, the hub stores it as a new document; `seed.py` then removes the older version. If the new one is less than half as long, the page probably did not load properly (vlaanderen.be now and then serves only a loading screen): `seed.py` tries once more, and if that is still short, keeps the old version and prints a warning, without failing the run.
 
-**[`permanent-context.md`](permanent-context.md)** is the hub's permanent context: one short text the connector returns with every `vochub_search`. It holds the rules that apply to every question:
-1. **Which sources to trust first**, by the basis of each record (`provenance.records`, else the dataset's `assessment`): certified, then official, then self-declared and crowd-sourced; with only one weak source, say so and check the web (the venue's own page first); with several, compare the facts side by side, with dates. Unknown is not "no".
-2. **Search the catalog in Dutch, French and English**, and leave regions to the agent: filter on the country at most, and decide from each dataset's `spatial` list whether it covers the town (Flanders covers Gent; names differ per language). Ask the hub again about any label or scheme a passage mentions (the hub has no graph of related topics); the text lists what the hub covers.
-3. **Search the web** when the data space has nothing, only a label without details, or only old data.
-4. **How to answer**: give every fact its own link (the record's page, never a homepage or "check it yourself"), say who backs it, cite a place found in the data space with its data-space record; tag each fact with its basis ([certified], [official], [self-declared], [crowd-sourced], [web]); a verdict per place, facts per need, a comparison table only with two or more sources, what was checked, and what is still unknown.
-
-Keep it short (now about 860 words): it travels with every search. Change it, then `make knowledge` (or `PUT /context`); the viewer shows the current text.
+The rules agents follow when searching and answering are not in the hub: they are part of the connector, in [`../dataspace/config/`](../dataspace/config/) ([ADR 0015](../dataspace/docs/adr/0015-agent-rules-in-the-connector.md)).
 
 ## Public and full content
 
@@ -123,9 +117,9 @@ The data space is loaded in one of two sets:
 | `make full` | all | all documents, also those tagged `licence-restricted` | local use, closed demos |
 | `make public` | all except those whose `registration.json` says `"visibility": "private"` | all except the `licence-restricted` ones | a server whose connector is published (set-up B) |
 
-Both also set the permanent context. From the main folder: `make public` / `make full` (the set is remembered), or `make start-public` / `make start-full` to start everything. Each command switches a running data space to its set: `make public` removes private datasets from the catalog and restricted documents from the hub if a `make full` added them; `make full` adds them back. `seed.py` drops the `visibility` field before registering, so it never reaches the catalog.
+From the main folder: `make public` / `make full` (the set is remembered), or `make start-public` / `make start-full` to start everything. Each command switches a running data space to its set: `make public` removes private datasets from the catalog and restricted documents from the hub if a `make full` added them; `make full` adds them back. `seed.py` drops the `visibility` field before registering, so it never reaches the catalog.
 
-Private now: `toevla` (an archive kept for demos only while ToeVla is offline) and `toerismevlaanderen` (no licence published yet). PictoAccess and IedereenOveral come from project partners and are public. The permanent context still lists the restricted labels as hub topics; in the public set the agent finds less about them and searches the web.
+Private now: `toevla` (an archive kept for demos only while ToeVla is offline) and `toerismevlaanderen` (no licence published yet). PictoAccess and IedereenOveral come from project partners and are public. The search rules (`dataspace/config/search-rules.md`) still list the restricted labels as hub topics; in the public set the agent finds less about them and searches the web.
 
 ## Run
 
@@ -135,7 +129,6 @@ make up                   # build and start the proxies
 make full                 # register every source and load every document (or: make public, see above)
 make register             # only the sources: PUT every */registration.json to the catalog (http://localhost:8001)
 make knowledge            # only the documents: domain-knowledge.yaml (web pages, plus files such as literatuurstudie.pdf)
-                          # and permanent-context.md as the hub's permanent context
 make test                 # offline unit tests of the proxies
 make e2e                  # data space + sources end to end (needs internet for IedereenOveral)
 ```

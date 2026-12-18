@@ -1,7 +1,6 @@
-"""The hub's permanent context as one MCP skill (skills extension, SEP-2640).
+"""The answer rules (dataspace/config/answer-rules.md) as one MCP skill (skills extension, SEP-2640).
 
-Clients that load skills read it once; others still get the same text with every vochub_search.
-The text is read from the hub on each request, so the hub stays the only copy.
+Clients that load skills read it once; others get the same text in the server instructions.
 """
 import hashlib
 import json

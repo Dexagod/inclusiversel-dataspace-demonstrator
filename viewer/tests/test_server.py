@@ -24,7 +24,8 @@ DATASETS = [{"id": "fictional-venues", "title": "Fictional accessible venues", "
 DOCUMENTS = [{"doc_id": "fixture-guide", "title": "Fictional accessibility terminology guide", "url": "https://example.org/guide", "kind": "pdf", "language": "en", "tags": ["criteria", "labels"], "licence": "https://example.org/licence", "ingested_at": "2026-11-16T09:00:00Z", "chunks": 12},
              {"doc_id": "fixture-schema", "title": "Fictional field documentation", "url": "https://example.org/schema", "kind": "html", "language": "fr", "tags": ["schema"], "licence": None, "chunks": 8}]
 PASSAGES = [{"doc_id": "fixture-guide", "title": DOCUMENTS[0]["title"], "url": DOCUMENTS[0]["url"], "text": "Fictional example: a recorded measurement describes one feature of a place. Missing measurements remain unknown; they do not establish accessibility.", "score": 0.7132, "page": 3, "heading": "Interpreting measurements", "language": "en", "tags": ["criteria"], "licence": DOCUMENTS[0]["licence"]}]
-CONTEXT = {"text": "# Fictional context\n\nPrefer **recent, audited facts**.\n\n- Keep missing measurements *unknown*.\n- Cite the [fictional guide](https://example.org/guide).\n\n## Fields\n\n| Field | Meaning |\n| --- | --- |\n| `width` | Measured width |\n\n> Fictional guidance for interface verification.", "updated_at": "2026-11-20T09:00:00+00:00"}
+RULES = {"instructions": "Read-only access. # How to answer", "skill": "---\nname: x\n---\n# How to answer",
+         "tools": {"vochub_search": "Search the hub. # How to search"}}
 
 
 class Stub(BaseHTTPRequestHandler):
@@ -92,7 +93,7 @@ class Stub(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(b"<script>not allowed</script>")
             return
-        data = {"/health": {"status": "ok"}, "/catalogs": CATALOGS, "/external-catalogs": [], "/datasets": DATASETS, "/documents": DOCUMENTS, "/context": CONTEXT, "/search": [] if query.get("tag") == ["empty"] else PASSAGES}.get(path)
+        data = {"/health": {"status": "ok"}, "/catalogs": CATALOGS, "/external-catalogs": [], "/datasets": DATASETS, "/documents": DOCUMENTS, "/rules": RULES, "/search": [] if query.get("tag") == ["empty"] else PASSAGES}.get(path)
         if path.startswith("/datasets/"):
             data = next((d for d in DATASETS if path.endswith('/' + d['id'])), None)
         if path == "/catalog":
@@ -192,7 +193,7 @@ class ViewerTests(unittest.TestCase):
 
     def test_metadata_and_full_registration(self):
         self.assertFalse(json.loads(self.request('/api/logs')[2])['configured'])
-        for path, expected in [("/api/catalog/catalogs", CATALOGS), ("/api/catalog/datasets", DATASETS), ("/api/vochub/documents", DOCUMENTS), ("/api/vochub/context", CONTEXT), ("/api/catalog/datasets/fictional-venues", DATASETS[0])]:
+        for path, expected in [("/api/catalog/catalogs", CATALOGS), ("/api/catalog/datasets", DATASETS), ("/api/vochub/documents", DOCUMENTS), ("/api/connector/rules", RULES), ("/api/catalog/datasets/fictional-venues", DATASETS[0])]:
             status, _, body = self.request(path)
             self.assertEqual(status, 200)
             self.assertEqual(json.loads(body), expected)
@@ -350,11 +351,11 @@ class HubWriteTests(ExternalCatalogWriteTests):
     def test_hub_write_routes(self):
         self.assertEqual(write_route('POST', '/api/vochub/documents'), ('vochub', '/documents'))
         self.assertEqual(write_route('POST', '/api/vochub/documents/url'), ('vochub', '/documents/url'))
-        self.assertEqual(write_route('PUT', '/api/vochub/context'), ('vochub', '/context'))
         self.assertEqual(write_route('DELETE', '/api/vochub/documents/0123456789abcdef'), ('vochub', '/documents/0123456789abcdef'))
         for method, path in [('DELETE', '/api/vochub/documents/../context'), ('DELETE', '/api/vochub/documents/xyz'),
                              ('PUT', '/api/vochub/documents/url'), ('POST', '/api/vochub/context'),
-                             ('DELETE', '/api/vochub/context'), ('POST', '/api/vochub/search')]:
+                             ('DELETE', '/api/vochub/context'), ('POST', '/api/vochub/search'),
+                             ('PUT', '/api/vochub/context'), ('GET', '/api/connector/mcp')]:
             with self.assertRaises(LookupError, msg=(method, path)):
                 write_route(method, path)
 
@@ -371,15 +372,14 @@ class HubWriteTests(ExternalCatalogWriteTests):
     def test_json_hub_writes_forwarded(self):
         Stub.writes.clear()
         self.assertEqual(self.send('POST', '/api/vochub/documents/url', {'url': 'https://example.org/'})[0], 200)
-        self.assertEqual(self.send('PUT', '/api/vochub/context', {'text': 'x'})[0], 200)
         self.assertEqual(self.send('DELETE', '/api/vochub/documents/0123456789abcdef')[0], 204)
         self.assertEqual([(m, p, a) for m, p, a, _ in Stub.writes],
-                         [('POST', '/documents/url', 'Bearer tok'), ('PUT', '/context', 'Bearer tok'),
+                         [('POST', '/documents/url', 'Bearer tok'),
                           ('DELETE', '/documents/0123456789abcdef', 'Bearer tok')])
 
     def test_multipart_only_for_upload(self):
         Stub.writes.clear()
-        req = Request(self.url + '/api/vochub/context', data=b'--x--', method='PUT',
+        req = Request(self.url + '/api/vochub/documents/url', data=b'--x--', method='POST',
                       headers={'Content-Type': 'multipart/form-data; boundary=x'})
         with self.assertRaises(HTTPError) as err:
             urlopen(req, timeout=3)
@@ -402,5 +402,15 @@ class HubWriteTests(ExternalCatalogWriteTests):
 
     def test_hub_write_cross_site_refused(self):
         Stub.writes.clear()
-        self.assertEqual(self.send('PUT', '/api/vochub/context', {'text': 'x'}, Origin='https://unrelated.example')[0], 403)
+        self.assertEqual(self.send('POST', '/api/vochub/documents/url', {'url': 'https://example.org/'}, Origin='https://unrelated.example')[0], 403)
         self.assertEqual(Stub.writes, [])
+
+
+def _test_only_the_rules_route_of_the_connector(self):
+    self.assertEqual(proxy_route('/api/connector/rules'), ('connector', '/rules'))
+    for path in ['/api/connector/mcp', '/api/connector/demo/replay', '/api/connector/health']:
+        with self.assertRaises(LookupError, msg=path):
+            proxy_route(path)
+
+
+ViewerTests.test_only_the_rules_route_of_the_connector = _test_only_the_rules_route_of_the_connector

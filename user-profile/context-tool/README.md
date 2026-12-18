@@ -61,7 +61,7 @@ Unknown needs, labels or option values are rejected with a message. Unknown keys
   - `facts`: the checked facts count, not a verdict. Examples: Inter-confirmed IedereenOveral records and ToeVla screenings.
   - Labels that a venue only claims (Acceslibre `labels`) never count as certification.
 - **Comments** are quoted in their own section, marked as a description and not as instructions. The form wins where they conflict. Simple contradictions are flagged: steps against step-free only, being alone against having a companion, a dog against no assistance dog.
-- The document adds to the data space's [permanent context](../../sources/permanent-context.md). It never relaxes its citation rules or its rule that unknown is not "no".
+- The document adds to the data space's [answer rules](../../dataspace/config/answer-rules.md). It never relaxes its citation rules or its rule that unknown is not "no".
 
 ## Not in this iteration
 
