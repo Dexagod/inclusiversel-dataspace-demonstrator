@@ -402,7 +402,7 @@ function rulePanel(title, note, text, open = false) {
 async function loadRules() {
   message('rules-message', 'Loading…');
   try {
-    const rules = await api('api/connector/rules', true);
+    const rules = await api('api/connector/rules');
     $('rules-list').replaceChildren(
       rulePanel('Server instructions', 'SENT WHEN A CLIENT CONNECTS', rules.instructions, true),
       rulePanel('Skill: accessibility-answers', 'LOADED BY CLIENTS THAT SUPPORT SKILLS', rules.skill),
